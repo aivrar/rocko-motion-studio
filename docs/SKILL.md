@@ -1,6 +1,6 @@
 # Rocko Motion Studio — Agent Co-Driving Skill
 
-This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.1.0`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
+This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.2.0`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
 
 ## When to Use This Skill
 
@@ -10,6 +10,21 @@ Use Rocko Motion Studio when you need to:
 - Align visual cuts to BPM / beat-grid markers from `Rocko DAW` or VME audio analysis.
 - Export self-contained, zero-CDN HTML5 motion deliverables for browser playback or headless frame capture.
 - Generate deterministic render plans (`ffmpeg`, `hyperframes`, `manimgx`) and verified VME timeline handoff manifests.
+
+## Optional external renderers
+
+| backend | Upstream | License | Intended use |
+| --- | --- | --- | --- |
+| `ashen_core` | nkieswetter/ashen-engine | Apache-2.0 · Copyright 2026 Nick | Python 3.14 ModernGL offscreen 3D |
+| `raea` | shinyobjectz/raea | FSL-1.1-ALv2 | React/TypeScript and Rust/Bevy local GPU rendering |
+| `openmontage` | OpenMontageInc/OpenMontage | AGPL-3.0 | Agentic AI video production pipeline |
+| `bloodshot` | anomalyco/bloodshot | MIT | Code-first film studio |
+
+`runtime_status.render_backends` checks for each backend ID on PATH. A match indicates presence only. A source checkout can go undetected. Review `external_renderers` for upstream details. Motion Studio bundles no renderer code and never installs, contacts or runs these tools.
+
+Set `shot.recipe` to `3D Cinematic Shot (Ashen Core)` in `shot_edit`. Select the renderer separately with `render_plan({"composition_id":"<id>","backend":"ashen_core"})`. Omitting `backend` or selecting `hyperframes`, `ffmpeg` or `manimgx` keeps the combined legacy plan.
+
+Planning requires write access for the HTML source and JSON plan. Read the full JSON at `output_path` for large responses. Review `license_disclosure` before manually adapting the timeline and shot parameters to the user-installed renderer. The MP4 in `planned_output` is a target only.
 
 ## Hard Safety & Contract Rules
 

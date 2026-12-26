@@ -16,7 +16,7 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Code-first motion graphics and launch video studio.",
   "permissions": [
     "data.read",
@@ -30,7 +30,7 @@
   "tools": [
     {
       "name": "composition_list",
-      "description": "Browse compositions and shot recipes.",
+      "description": "Browse compositions and shot recipes including 3D Cinematic Shot (Ashen Core).",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -574,7 +574,7 @@
     },
     {
       "name": "render_plan",
-      "description": "Write a frame capture, encode and timeline import plan.",
+      "description": "Write the combined capture and encode plan or an offline external handoff with license disclosure.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -592,6 +592,10 @@
           },
           "expected_sha256": {
             "type": "string"
+          },
+          "backend": {
+            "type": "string",
+            "enum": ["hyperframes", "ffmpeg", "manimgx", "ashen_core", "raea", "openmontage", "bloodshot"]
           },
           "output_dir": {
             "type": "string"
@@ -684,7 +688,7 @@
     },
     {
       "name": "runtime_status",
-      "description": "Inspect local storage health and renderer availability.",
+      "description": "Inspect storage and PATH presence. Opt-in renderers include ashen_core (nkieswetter/ashen-engine, Apache-2.0, Copyright 2026 Nick), raea (shinyobjectz/raea, FSL-1.1-ALv2), openmontage (OpenMontageInc/OpenMontage, AGPL-3.0) and bloodshot (anomalyco/bloodshot, MIT).",
       "handler": "python",
       "permissions": [
         "data.read"

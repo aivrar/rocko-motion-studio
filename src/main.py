@@ -13,7 +13,19 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
 RECIPES = ["Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
-           "Isometric System Diagram", "Math/Graph Explainer", "Lower-Third / Bumper"]
+           "Isometric System Diagram", "Math/Graph Explainer", "Lower-Third / Bumper",
+           "3D Cinematic Shot (Ashen Core)"]
+EXTERNAL = {
+    "ashen_core": dict(repo="nkieswetter/ashen-engine", license="Apache-2.0",
+                       copyright="Copyright 2026 Nick", task="offscreen_3d",
+                       description="Python 3.14 ModernGL cinematic 3D offscreen renderer"),
+    "raea": dict(repo="shinyobjectz/raea", license="FSL-1.1-ALv2", task="local_gpu_render",
+                 description="React/TypeScript and Rust/Bevy local GPU renderer"),
+    "openmontage": dict(repo="OpenMontageInc/OpenMontage", license="AGPL-3.0",
+                        task="video_production", description="Agentic AI video production pipeline"),
+    "bloodshot": dict(repo="anomalyco/bloodshot", license="MIT", task="film_render",
+                      description="Code-first film studio runner"),
+}
 READ = {"composition_list", "composition_get", "preflight", "runtime_status"}
 EXPORT = {"export_html_motion", "render_plan", "vme_handoff"}
 EDIT = {"composition_create", "brag_from_repo", "brand_kit_save", "shot_edit", "beat_sync_attach"}
@@ -87,7 +99,7 @@ def database(path, write):
 
 def engines():
     return {key: bool(shutil.which(key)) for key in
-            ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft")}
+            ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft", *EXTERNAL)}
 
 
 def number(value, low, high):
@@ -338,6 +350,9 @@ def publish(folder, name, payload):
 
 
 def export(tool, c, a, roots, data):
+    backend = a.get("backend", "hyperframes") if tool == "render_plan" else None
+    if tool == "render_plan" and backend not in ("hyperframes", "ffmpeg", "manimgx", *EXTERNAL):
+        raise Problem("Unknown render backend")
     checks = preflight(c, roots)
     if not checks["ready"]:
         raise Problem("Composition failed preflight", 422, issues=checks["issues"])
@@ -358,6 +373,17 @@ def export(tool, c, a, roots, data):
     if tool == "vme_handoff":
         payload = encoded(timeline)
         result = {"manifest": timeline}
+    elif backend in EXTERNAL:
+        renderer = EXTERNAL[backend]
+        disclosure = {key: renderer[key] for key in ("repo", "license", "copyright") if key in renderer}
+        plan = dict(backend=backend, mode="external_handoff", task=renderer["task"],
+                    parameters=dict(width=c["width"], height=c["height"], fps=c["fps"],
+                                    start_frame=0, duration_frames=c["duration_frames"],
+                                    shots=c["shots"], brand_kit=c["brand_kit"]),
+                    planned_output=dict(format="mp4", path=str(safe(folder / f"{backend}.mp4"))),
+                    timeline=timeline, license_disclosure=disclosure)
+        payload = encoded(plan)
+        result = {"plan": plan, "license_disclosure": disclosure}
     else:
         plan = dict(frame_capture=dict(engine="hyperframes", entry=receipt["path"],
                     seek_function="renderFrame", frames=c["duration_frames"],
@@ -371,6 +397,9 @@ def export(tool, c, a, roots, data):
         result = {"plan": plan}
     if len(encoded(result)) > 29000:
         result = {"composition_id": c["composition_id"], "clip_count": len(clips)}
+        if backend in EXTERNAL:
+            result.update(backend=backend, license_disclosure=disclosure,
+                          planned_output=plan["planned_output"])
     info = publish(folder, tool+"-"+hashlib.sha256(payload).hexdigest()+".json", payload)
     return {**result, **info, "output_path": info["path"]}
 
@@ -391,8 +420,9 @@ def dispatch(tool, a, ctx):
     with database(path, tool in EDIT) as db:
         if tool == "runtime_status":
             health = db.execute("PRAGMA quick_check(1)").fetchone()[0] if db else "uninitialized"
-            return dict(version="0.1.0", db_path=str(path), storage_root=str(path.parent),
-                        db_health=health, render_backends=engines())
+            return dict(version="0.2.0", db_path=str(path), storage_root=str(path.parent),
+                        db_health=health, render_backends=engines(),
+                        external_renderers={k: dict(v, opt_in=True) for k, v in EXTERNAL.items()})
         if tool == "composition_list":
             offset = a.get("offset", 0)
             if type(offset) != int or offset < 0:

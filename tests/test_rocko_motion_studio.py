@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+from unittest.mock import patch
 from pathlib import Path
 from typing import Any
 
@@ -262,7 +263,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.1.0")
+        self.assertEqual(manifest.get("version"), "0.2.0")
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -296,6 +297,18 @@ class TestDocsAndStaticContracts(unittest.TestCase):
                 f"Tool {tool.get('name')} must set additionalProperties: false",
             )
 
+        def check_closed(node):
+            if isinstance(node, dict):
+                if node.get("type") == "object":
+                    self.assertIs(node.get("additionalProperties"), False)
+                for child in node.values():
+                    check_closed(child)
+            elif isinstance(node, list):
+                for child in node:
+                    check_closed(child)
+
+        check_closed(tools)
+        self.assertEqual(len(tools), 12)
         forbidden_hits = _find_forbidden_schema_keywords(tools)
         self.assertEqual(
             forbidden_hits,
@@ -736,6 +749,58 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         )
         self.assertNotRegex(html_text, r"\beval\s*\(", "Exported HTML must not use eval()")
         self.assertNotRegex(html_text, r"\bnew\s+Function\b", "Exported HTML must not use new Function")
+
+    def test_external_handoffs(self):
+        expected = {
+            "ashen_core": ("nkieswetter/ashen-engine", "Apache-2.0"),
+            "raea": ("shinyobjectz/raea", "FSL-1.1-ALv2"),
+            "openmontage": ("OpenMontageInc/OpenMontage", "AGPL-3.0"),
+            "bloodshot": ("anomalyco/bloodshot", "MIT"),
+        }
+        legacy = ["hyperframes", "ffmpeg", "manimgx"]
+        schema = self.tools_by_name["render_plan"]["properties"]["backend"]
+        self.assertCountEqual(schema["enum"], [*legacy, *expected])
+        with patch.object(self.main_mod.shutil, "which", side_effect=lambda key: key == "raea"):
+            status = self._invoke("runtime_status", read_only=True)
+        self.assertEqual(status["version"], "0.2.0")
+        recipe = "3D Cinematic Shot (Ashen Core)"
+        self.assertEqual(self._invoke("composition_list")["templates"], [
+            "Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
+            "Isometric System Diagram", "Math/Graph Explainer", "Lower-Third / Bumper", recipe])
+        cid, rev, _ = self._create_sample_composition()
+        edit = self._invoke("shot_edit", dict(composition_id=cid, expected_revision=rev,
+                                              shot=dict(recipe=recipe, duration_frames=42)))
+        self.assertTrue(edit["ok"], edit)
+        args = dict(composition_id=cid, output_dir=str(self.render_dir))
+        self._assert_error_response(self._invoke("render_plan", dict(args, backend="unknown")))
+        self.assertFalse(list(self.render_dir.iterdir()))
+        default = self._invoke("render_plan", args)
+        self.assertEqual(default["plan"]["frame_capture"]["engine"], "hyperframes")
+        self.assertEqual(default["plan"]["ffmpeg_argv"][0], "ffmpeg")
+        self.assertIn("manimgx", default["plan"])
+        for backend in legacy:
+            self.assertEqual(self._invoke("render_plan", dict(args, backend=backend)), default)
+        for backend, (repo, license_id) in expected.items():
+            with self.subTest(backend=backend):
+                self.assertIs(status["render_backends"][backend], backend == "raea")
+                meta = status["external_renderers"][backend]
+                self.assertEqual((meta["repo"], meta["license"]), (repo, license_id))
+                request = dict(args, backend=backend)
+                result = self._invoke("render_plan", request)
+                self.assertEqual(result, self._invoke("render_plan", request))
+                plan = result["plan"]
+                self.assertEqual(json.loads(_read_text(Path(result["path"]))), plan)
+                self.assertEqual(plan["backend"], backend)
+                self.assertEqual(plan["mode"], "external_handoff")
+                self.assertEqual(plan["parameters"]["shots"][0]["recipe"], recipe)
+                self.assertEqual(plan["parameters"]["shots"][0]["duration_frames"], 42)
+                self.assertEqual(plan["planned_output"]["path"], str(self.render_dir / f"{backend}.mp4"))
+                self.assertFalse(Path(plan["planned_output"]["path"]).exists())
+                disclosure = dict(repo=repo, license=license_id)
+                if backend == "ashen_core":
+                    disclosure["copyright"] = "Copyright 2026 Nick"
+                self.assertEqual(plan["license_disclosure"], disclosure)
+                self.assertEqual(result["license_disclosure"], disclosure)
 
     def test_render_plan_and_vme_handoff(self) -> None:
         comp_id, rev, _ = self._create_sample_composition("Render & VME Composition")
