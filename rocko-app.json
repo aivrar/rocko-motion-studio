@@ -1,0 +1,711 @@
+{
+  "schema_version": 1,
+  "tier": 2,
+  "python": {
+    "version": "3.14.7",
+    "entrypoint": "src/main.py",
+    "requirements": [],
+    "allow_source_builds": false
+  },
+  "resources": {
+    "gpu": false,
+    "min_vram_mb": 0,
+    "max_timeout_seconds": 600
+  },
+  "isolate_from_shared": true,
+  "uses_rocko_components": [],
+  "app_id": "rocko-motion-studio",
+  "name": "Rocko Motion Studio",
+  "version": "0.1.0",
+  "description": "Code-first motion graphics and launch video studio.",
+  "permissions": [
+    "data.read",
+    "data.write",
+    "workspace.read",
+    "workspace.write"
+  ],
+  "ui": {
+    "entrypoint": "ui/index.html"
+  },
+  "tools": [
+    {
+      "name": "composition_list",
+      "description": "Browse compositions and shot recipes.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "composition_create",
+      "description": "Create a frame-based composition.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "aspect_ratio": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "resolution": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "fps": {
+            "type": "integer"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "duration_seconds": {
+            "type": "number"
+          },
+          "brand_kit": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "colors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "font": {
+                "type": "string"
+              },
+              "fonts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "logo_path": {
+                "type": "string"
+              },
+              "intro_style": {
+                "type": "string"
+              },
+              "outro_style": {
+                "type": "string"
+              },
+              "safe_margin": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "brand_name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "composition_get",
+      "description": "Load an editable composition.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "shot_edit",
+      "description": "Add, update, delete or reorder shots and their layers.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "shot_id": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "shot_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "recipe": {
+                "type": "string"
+              },
+              "start_frame": {
+                "type": "integer"
+              },
+              "duration_frames": {
+                "type": "integer"
+              },
+              "start_seconds": {
+                "type": "number"
+              },
+              "duration_seconds": {
+                "type": "number"
+              },
+              "layers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": false
+                }
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": false
+                }
+              },
+              "keyframes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": false
+                }
+              },
+              "camera_zoom": {
+                "type": "number"
+              },
+              "easing": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "index": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id",
+          "expected_revision"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "brand_kit_save",
+      "description": "Save a named brand kit and optionally apply it.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "brand_kit": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "colors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "font": {
+                "type": "string"
+              },
+              "fonts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "logo_path": {
+                "type": "string"
+              },
+              "intro_style": {
+                "type": "string"
+              },
+              "outro_style": {
+                "type": "string"
+              },
+              "safe_margin": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "brand_kit"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "brag_from_repo",
+      "description": "Draft a launch sequence from local repository evidence.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "aspect_ratio": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "resolution": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "fps": {
+            "type": "integer"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "duration_seconds": {
+            "type": "number"
+          },
+          "brand_kit": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "colors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "font": {
+                "type": "string"
+              },
+              "fonts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "logo_path": {
+                "type": "string"
+              },
+              "intro_style": {
+                "type": "string"
+              },
+              "outro_style": {
+                "type": "string"
+              },
+              "safe_margin": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "brand_name": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "repo_path"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "beat_sync_attach",
+      "description": "Quantize audio beat timestamps to timeline frames.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "bpm": {
+            "type": "number"
+          },
+          "timestamps": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "beat_grid": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "snap_cuts": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "export_html_motion",
+      "description": "Write portable HTML with playback and frame seeking.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read",
+        "workspace.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "output_dir": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "render_plan",
+      "description": "Write a frame capture, encode and timeline import plan.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read",
+        "workspace.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "output_dir": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vme_handoff",
+      "description": "Write a source-hashed timeline and overlay manifest.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read",
+        "workspace.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "output_dir": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "preflight",
+      "description": "Check timeline bounds, linked assets and engine readiness.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "composition_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "runtime_status",
+      "description": "Inspect local storage health and renderer availability.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "source": {
+    "kind": "local"
+  }
+}

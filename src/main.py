@@ -1,0 +1,469 @@
+"""Local motion composition tools. All timeline boundaries use integer frames."""
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1]
+RECIPES = ["Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
+           "Isometric System Diagram", "Math/Graph Explainer", "Lower-Third / Bumper"]
+READ = {"composition_list", "composition_get", "preflight", "runtime_status"}
+EXPORT = {"export_html_motion", "render_plan", "vme_handoff"}
+EDIT = {"composition_create", "brag_from_repo", "brand_kit_save", "shot_edit", "beat_sync_attach"}
+
+
+class Problem(ValueError):
+    def __init__(self, message, status=400, **details):
+        super().__init__(message)
+        self.status = status
+        self.details = details
+
+
+def encoded(obj):
+    return json.dumps(obj, allow_nan=False, sort_keys=True).encode()
+
+
+def check_size(result):
+    if len(encoded(result)) >= 35000:
+        raise Problem("Composition exceeds the response budget", 413)
+    return result
+
+
+def safe(path):
+    value = os.fspath(path)
+    if not value or any(c in value for c in ("\\", ":", "\x00")):
+        raise Problem("Unsafe path")
+    p = Path(value)
+    if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in p.parts):
+        raise Problem("Restricted path")
+    if any(x.is_symlink() for x in (p, *p.parents)):
+        raise Problem("Symbolic links are restricted")
+    return p.absolute()
+
+
+def locations(ctx):
+    base = safe(ctx.get("state_root") or os.getenv("ROCKO_APP_STATE_ROOT") or APP)
+    data = safe(ctx.get("data_dir") or os.getenv("ROCKO_APP_DATA_DIR") or base / "data")
+    roots = [base, data, Path("/mnt/e"), Path("/var/lib/agent-rocko")]
+    if ctx.get("workspace_root"):
+        roots.append(safe(ctx["workspace_root"]))
+    return safe(data / "motion_studio.sqlite3"), roots
+
+
+def contained(value, roots, base):
+    safe(value)
+    p = safe(base / value)
+    if not any(p.is_relative_to(root) for root in roots):
+        raise Problem("Path outside permitted roots", 403)
+    return p
+
+
+@contextmanager
+def database(path, write):
+    if not write and not path.exists():
+        yield None
+        return
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path.as_uri() + ("?mode=rwc" if write else "?mode=ro"), uri=True)
+    try:
+        if write:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS compositions(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS brands(name TEXT PRIMARY KEY, body TEXT NOT NULL)")
+        yield db
+        if write:
+            db.commit()
+    finally:
+        db.close()
+
+
+def engines():
+    return {key: bool(shutil.which(key)) for key in
+            ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft")}
+
+
+def number(value, low, high):
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise Problem(f"Expected number between {low} and {high}")
+    return value
+
+
+def label(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 240:
+        raise Problem("Expected nonempty text up to 240 characters")
+    return value
+
+
+def brand(value, roots):
+    if not isinstance(value, dict):
+        raise Problem("Expected brand_kit object")
+    kit = dict(value)
+    if kit.get("logo_path"):
+        kit["logo_path"] = str(contained(kit["logo_path"], roots, roots[0]))
+    return kit
+
+
+def create(a, roots):
+    aspect = a.get("aspect_ratio", "16:9")
+    sizes = {"16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [1080, 1080]}
+    size = a.get("resolution", sizes.get(aspect))
+    if isinstance(size, dict):
+        size = [size.get("width"), size.get("height")]
+    if isinstance(size, str):
+        size = [int(i) for i in size.lower().split("x")]
+    if aspect not in sizes or not isinstance(size, list) or len(size) != 2:
+        raise Problem("Invalid aspect ratio or resolution")
+    w, h = a.get("width", size[0]), a.get("height", size[1])
+    if any(type(i) != int or not 1 <= i <= 8192 for i in (w, h)):
+        raise Problem("Invalid pixel dimensions")
+    fps = a.get("fps", 60)
+    if type(fps) != int or fps not in (30, 60):
+        raise Problem("FPS must be 30 or 60")
+    duration = number(a.get("duration_seconds", a.get("duration", 30)), 1/fps, 3600)
+    cid = a.get("composition_id", uuid.uuid4().hex)
+    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", cid):
+        raise Problem("Invalid composition_id")
+    return dict(composition_id=cid, name=label(a.get("name", "Untitled composition")),
+                revision=1, fps=fps, width=w, height=h, resolution=[w,h], aspect_ratio=aspect,
+                duration_seconds=round(duration*fps)/fps, duration_frames=round(duration*fps),
+                brand_kit=brand(a.get("brand_kit", {}), roots), shots=[], beat_cues=[])
+
+
+def scan(a, roots):
+    repo = contained(a["repo_path"], roots, roots[0])
+    if not repo.is_dir():
+        raise Problem("Repository directory missing", 404)
+    title, headings, images = repo.name, [], []
+    for name in ("rocko-app.json", "README.md"):
+        p = safe(repo / name)
+        if p.is_file():
+            with p.open("rb") as stream:
+                excerpt = stream.read(65536).decode("utf-8", "replace")
+            if name.endswith(".json"):
+                title = json.loads(excerpt).get("name", title)
+            else:
+                headings = [line.strip("# ")[:160] for line in excerpt.splitlines()
+                            if line.startswith("#")][:4]
+    for folder in (repo, safe(repo / "screenshots")):
+        if folder.is_dir():
+            for p in sorted(folder.iterdir()):
+                if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and not p.is_symlink() and p.is_file():
+                    images.append(str(p))
+                    if len(images) == 6:
+                        break
+            if len(images) == 6:
+                break
+    c = create({**a, "name": a.get("name", title), "duration_seconds":
+                number(a.get("duration_seconds", 45), 30, 60)}, roots)
+    captions = [title, *(headings or ["Features", "In action"]), "Get started"]
+    for i, caption in enumerate(captions):
+        start = i*c["duration_frames"]//len(captions)
+        end = (i+1)*c["duration_frames"]//len(captions)
+        c["shots"].append(dict(shot_id=f"shot-{i+1}", title=caption, start_frame=start,
+                               duration_frames=end-start, layers=[dict(type="text", text=caption)]))
+    c["screenshots"] = images
+    return c
+
+
+def edit_shot(c, a):
+    shots = c["shots"]
+    op = a.get("operation", a.get("action", "add"))
+    patch = a.get("shot", {})
+    if not isinstance(patch, dict):
+        raise Problem("Expected shot object")
+    sid = label(a.get("shot_id") or patch.get("shot_id") or patch.get("id") or uuid.uuid4().hex)
+    old = next((s for s in shots if s["shot_id"] == sid), None)
+    if op == "reorder":
+        order = a.get("order")
+        if order is None and old is not None:
+            at = a["index"]
+            if type(at) != int or not 0 <= at < len(shots):
+                raise Problem("Invalid shot index")
+            shots.remove(old)
+            shots.insert(at, old)
+        elif isinstance(order, list) and sorted(order) == sorted(s["shot_id"] for s in shots):
+            by_id = {s["shot_id"]: s for s in shots}
+            shots[:] = [by_id[k] for k in order]
+        else:
+            raise Problem("Order must include each shot once")
+        cursor = 0
+        for shot in shots:
+            shot["start_frame"] = cursor
+            cursor += shot["duration_frames"]
+        if cursor > c["duration_frames"]:
+            raise Problem("Reordered shots exceed timeline")
+        return
+    if op == "add" and old:
+        raise Problem("Duplicate shot", 409)
+    if op in ("delete", "update") and old is None:
+        raise Problem("Unknown shot", 404)
+    if op == "delete":
+        shots.remove(old)
+        return
+    if op not in ("add", "update"):
+        raise Problem("Unknown shot operation")
+    shot = {**(old or {}), **patch, "shot_id": sid}
+    start = shot.get("start_frame", round(number(shot.get("start_seconds", 0), 0, 3600)*c["fps"]))
+    duration = shot.get("duration_frames", round(number(shot.get("duration_seconds", min(3, c["duration_seconds"])), 0, 3600)*c["fps"]))
+    if type(start) != int or type(duration) != int or start < 0 or duration < 1 or start+duration > c["duration_frames"]:
+        raise Problem("Shot exceeds composition bounds")
+    shot.update(start_frame=start, duration_frames=duration)
+    for field in ("layers", "keyframes", "nodes"):
+        if not all(isinstance(x, dict) for x in shot.get(field, [])) or not isinstance(shot.get(field, []), list):
+            raise Problem(f"Invalid {field}")
+    if old is None:
+        shots.append(shot)
+    else:
+        shots[shots.index(old)] = shot
+
+
+def attach(c, a):
+    times = a.get("timestamps", a.get("beat_grid"))
+    bpm = number(a.get("bpm", 120), 1, 600)
+    if times is None:
+        count = math.ceil(c["duration_seconds"]*bpm/60)
+        if count > 1200:
+            raise Problem("Beat grid exceeds capacity", 413)
+        times = [i*60/bpm for i in range(count)]
+    if not isinstance(times, list):
+        raise Problem("Expected timestamp array")
+    frames = sorted({round(number(t, 0, c["duration_seconds"])*c["fps"]) for t in times})
+    if a.get("snap_cuts") and frames:
+        from bisect import bisect_left
+        for shot in c["shots"]:
+            start = shot["start_frame"]
+            pos = bisect_left(frames, start)
+            nearby = frames[max(0, pos-1):pos+1]
+            snapped = min(nearby, key=lambda f: (abs(f-start), f))
+            end = start + shot["duration_frames"]
+            if snapped < end:
+                shot.update(start_frame=snapped, duration_frames=end-snapped)
+    c["bpm"] = bpm
+    c["beat_cues"] = [dict(frame=f, time_seconds=f/c["fps"]) for f in frames]
+
+
+def preflight(c, roots):
+    issues = []
+    def inspect(obj):
+        if isinstance(obj, list):
+            for item in obj:
+                inspect(item)
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.endswith("_path") and v:
+                    if not contained(v, roots, roots[0]).is_file():
+                        issues.append(f"Missing asset: {str(v)[:200]}")
+                else:
+                    inspect(v)
+    inspect(c)
+    for s in c["shots"]:
+        if s["start_frame"] < 0 or s["duration_frames"] < 1 or s["start_frame"]+s["duration_frames"] > c["duration_frames"]:
+            issues.append("Shot outside timeline")
+    return dict(ready=not issues, issues=issues[:40], render_backends=engines())
+
+
+PLAYER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Motion playback</title>
+<style>body{margin:0;background:#10141d;color:white;font:16px system-ui}canvas{display:block;max-width:100vw;max-height:90vh;margin:auto}input{width:65vw}</style></head><body>
+<canvas></canvas><button>Play</button><input type="range" min="0" step="1" aria-label="Timeline frame">
+<script type="application/json" id="composition">COMPOSITION_DATA</script>
+<script>
+const c=JSON.parse(document.querySelector('#composition').textContent);
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
+const slider=document.querySelector('input'),button=document.querySelector('button');
+canvas.width=c.width;canvas.height=c.height;slider.max=c.duration_frames-1;
+let playing=false,origin=0,frame=0;
+function animate(base,keys,age){
+ const state={...base};
+ for(const prop of ['x','y','opacity','zoom']){
+  const points=(keys||[]).filter(k=>Number.isFinite(k[prop])).sort((a,b)=>a.frame-b.frame);
+  if(!points.length)continue;
+  const right=points.find(k=>k.frame>=age)||points[points.length-1];
+  const left=points.filter(k=>k.frame<=age).pop()||right;
+  let t=left===right?0:(age-left.frame)/(right.frame-left.frame);
+  if(right.easing==='ease-in-out')t=t*t*(3-2*t);
+  state[prop]=left[prop]+(right[prop]-left[prop])*t;
+ }
+ return state;
+}
+function renderFrame(n){
+ frame=Math.max(0,Math.min(c.duration_frames-1,Math.floor(n)));slider.value=frame;
+ const w=c.width,h=c.height,palette=c.brand_kit.colors||[];
+ ctx.fillStyle=palette[0]||'#111827';ctx.fillRect(0,0,w,h);
+ const shots=c.shots.filter(s=>s.start_frame<=frame && frame<s.start_frame+s.duration_frames);
+ for(const s of shots.length?shots:(c.shots.length?[]:[{title:c.name,start_frame:0}])){
+  const age=frame-s.start_frame,t=Math.min(1,(age+1)/(c.fps*.4));
+  ctx.save();ctx.globalAlpha=t;ctx.translate(0,(1-t)*h*.04);
+  const camera=animate({zoom:s.camera_zoom||1},s.keyframes,age);
+  ctx.translate(w/2,h/2);ctx.scale(camera.zoom,camera.zoom);ctx.translate(-w/2,-h/2);
+  const layers=[...(s.layers||[]),...(s.nodes||[]).map(n=>({...n,type:'node'}))];
+  if(!layers.length)layers.push({text:s.title||c.name});
+  layers.forEach((l,i)=>{
+   l=animate(l,l.keyframes,age);ctx.globalAlpha=t*(l.opacity??1);
+   ctx.fillStyle=l.color||palette[1]||'#f9fafb';
+   const x=(l.x??.08)*w,y=(l.y??(.42+i*.1))*h;
+   if(l.type==='rect'||l.type==='node'){ctx.fillRect(x,y,w*.12,h*.1);}
+   else{ctx.font='600 '+(l.font_size||Math.round(w*.045))+'px '+(c.brand_kit.font||'sans-serif');
+   ctx.fillText(l.text||l.label||'',x,y,w*.86);}
+  });ctx.restore();
+ }
+}
+window.renderFrame=renderFrame;renderFrame(0);
+function tick(now){if(!playing)return;renderFrame((now-origin)*c.fps/1000);
+ if(frame===c.duration_frames-1){playing=false;button.textContent='Play';}else requestAnimationFrame(tick);}
+button.onclick=()=>{playing=!playing;button.textContent=playing?'Pause':'Play';
+ if(playing){if(frame===c.duration_frames-1)renderFrame(0);origin=performance.now()-frame*1000/c.fps;requestAnimationFrame(tick);}};
+slider.oninput=()=>{playing=false;button.textContent='Play';renderFrame(Number(slider.value));};
+</script></body></html>"""
+
+
+def publish(folder, name, payload):
+    path = safe(folder / name)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dict(path=str(path), sha256=hashlib.sha256(payload).hexdigest(), bytes=len(payload))
+
+
+def export(tool, c, a, roots, data):
+    checks = preflight(c, roots)
+    if not checks["ready"]:
+        raise Problem("Composition failed preflight", 422, issues=checks["issues"])
+    folder = contained(a.get("output_dir", str(data / "exports" / c["composition_id"])), roots, data)
+    html = PLAYER.replace("COMPOSITION_DATA", encoded(c).decode().replace("<", "\\u003c")).encode()
+    digest = hashlib.sha256(html).hexdigest()
+    # Immutable source names keep earlier handoffs valid after subsequent edits.
+    html_name = f"motion-{digest}.html"
+    receipt = publish(folder, html_name, html)
+    if tool == "export_html_motion":
+        return {**receipt, "output_path": receipt["path"]}
+    clips = [dict(shot_id=s["shot_id"], start_frame=s["start_frame"], duration_frames=s["duration_frames"],
+                  source_in_frame=s["start_frame"], source=html_name) for s in c["shots"]]
+    timeline = dict(schema_version=1, composition_id=c["composition_id"], revision=c["revision"],
+                    width=c["width"], height=c["height"], fps=c["fps"], duration_frames=c["duration_frames"],
+                    source=receipt, clips=clips, overlays=[dict(shot_id=s["shot_id"], layers=s.get("layers", []))
+                    for s in c["shots"]], beat_cues=c["beat_cues"])
+    if tool == "vme_handoff":
+        payload = encoded(timeline)
+        result = {"manifest": timeline}
+    else:
+        plan = dict(frame_capture=dict(engine="hyperframes", entry=receipt["path"],
+                    seek_function="renderFrame", frames=c["duration_frames"],
+                    output=str(folder / "frame-%06d.png")), fps=c["fps"],
+                    manimgx=dict(optional=True, scenes=[s["shot_id"] for s in c["shots"]]),
+                    ffmpeg_argv=["ffmpeg", "-framerate", str(c["fps"]), "-start_number", "0", "-i",
+                    str(folder / "frame-%06d.png"), "-frames:v", str(c["duration_frames"]),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / "motion.mp4")],
+                    timeline=timeline)
+        payload = encoded(plan)
+        result = {"plan": plan}
+    if len(encoded(result)) > 29000:
+        result = {"composition_id": c["composition_id"], "clip_count": len(clips)}
+    info = publish(folder, tool+"-"+hashlib.sha256(payload).hexdigest()+".json", payload)
+    return {**result, **info, "output_path": info["path"]}
+
+
+def response(c):
+    return dict(composition=c, composition_id=c["composition_id"], revision=c["revision"],
+                sha256=hashlib.sha256(encoded(c)).hexdigest())
+
+
+def dispatch(tool, a, ctx):
+    if tool not in READ | EDIT | EXPORT:
+        raise Problem("Unknown tool", 404)
+    if ctx.get("read_only") and tool not in READ:
+        raise Problem("Read-only context", 403)
+    if len(encoded(a)) > 64000:
+        raise Problem("Arguments exceed size limit", 413)
+    path, roots = locations(ctx)
+    with database(path, tool in EDIT) as db:
+        if tool == "runtime_status":
+            health = db.execute("PRAGMA quick_check(1)").fetchone()[0] if db else "uninitialized"
+            return dict(version="0.1.0", db_path=str(path), storage_root=str(path.parent),
+                        db_health=health, render_backends=engines())
+        if tool == "composition_list":
+            offset = a.get("offset", 0)
+            if type(offset) != int or offset < 0:
+                raise Problem("Invalid offset")
+            rows = []
+            cursor = db.execute("SELECT body FROM compositions ORDER BY id LIMIT 41 OFFSET ?", (offset,)) if db else ()
+            for (body,) in cursor:
+                c = json.loads(body)
+                rows.append({k:c[k] for k in ("composition_id", "name", "revision")})
+                if len(encoded(rows)) > 27000 or len(rows) > 40:
+                    rows.pop()
+                    return dict(compositions=rows, templates=RECIPES, next_offset=offset+len(rows))
+            return dict(compositions=rows, templates=RECIPES, next_offset=None)
+        if tool in {"composition_create", "brag_from_repo"}:
+            c = scan(a, roots) if tool == "brag_from_repo" else create(a, roots)
+            if a.get("brand_name"):
+                row = db.execute("SELECT body FROM brands WHERE name=?", (a["brand_name"],)).fetchone()
+                if not row:
+                    raise Problem("Unknown brand kit", 404)
+                c["brand_kit"] = json.loads(row[0])
+            check_size(response(c))
+            db.execute("INSERT INTO compositions VALUES (?,?)", (c["composition_id"], encoded(c).decode()))
+            return response(c)
+        if tool == "brand_kit_save":
+            kit = brand(a["brand_kit"], roots)
+            name = label(a.get("name") or kit.get("name") or "Default")
+            db.execute("INSERT OR REPLACE INTO brands VALUES (?,?)", (name, encoded(kit).decode()))
+            if not a.get("composition_id"):
+                return check_size(dict(name=name, brand_kit=kit))
+        cid = a.get("composition_id")
+        row = db.execute("SELECT body FROM compositions WHERE id=?", (cid,)).fetchone() if db else None
+        if not row:
+            raise Problem("Composition not found", 404)
+        c = json.loads(row[0])
+        if tool == "composition_get":
+            return response(c)
+        if tool == "preflight":
+            return {**preflight(c, roots), "revision": c["revision"]}
+        if tool == "shot_edit" and "expected_revision" not in a:
+            raise Problem("expected_revision required")
+        if "expected_revision" in a and (type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]):
+            raise Problem("Revision conflict", 409, current_revision=c["revision"])
+        sha = hashlib.sha256(encoded(c)).hexdigest()
+        if "expected_sha256" in a and a["expected_sha256"] != sha:
+            raise Problem("Composition hash conflict", 409, current_sha256=sha)
+        if tool in EXPORT:
+            return {**export(tool, c, a, roots, path.parent), "revision": c["revision"]}
+        if tool == "shot_edit":
+            edit_shot(c, a)
+        elif tool == "beat_sync_attach":
+            attach(c, a)
+        else:
+            c["brand_kit"] = kit
+        # Reject unsafe linked paths before committing edits.
+        preflight(c, roots)
+        c["revision"] += 1
+        result = check_size(response(c))
+        db.execute("UPDATE compositions SET body=? WHERE id=?", (encoded(c).decode(), cid))
+        return result
+
+
+def invoke(tool: str, arguments: dict, context: dict | None = None) -> dict:
+    try:
+        if not isinstance(arguments, dict) or (context is not None and not isinstance(context, dict)):
+            raise Problem("Expected arguments and context objects")
+        return check_size({"ok": True, **dispatch(tool, arguments, context or {})})
+    except Problem as exc:
+        return dict(ok=False, error=str(exc), status=exc.status, **exc.details)
+    except sqlite3.IntegrityError:
+        return dict(ok=False, error="Composition already exists", status=409)
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
+        return dict(ok=False, error=f"Invalid input: {str(exc)[:240]}", status=400)
+    except (OSError, sqlite3.Error) as exc:
+        return dict(ok=False, error=f"Storage unavailable: {str(exc)[:240]}", status=500)

@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rocko Motion Studio</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-mode="regular">
+  <div id="app-shell" class="app-shell">
+    <header class="topbar" role="banner">
+      <div class="topbar-group brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="22" height="22" focusable="false">
+            <rect x="2" y="4" width="24" height="20" rx="5" fill="none" stroke="currentColor" stroke-width="2"></rect>
+            <polygon points="11,9 20,14 11,19" fill="currentColor"></polygon>
+          </svg>
+        </div>
+        <div class="brand-titles">
+          <h1 class="app-title">Rocko Motion Studio</h1>
+          <span class="app-subtitle">60fps Code-First Motion Workbench</span>
+        </div>
+      </div>
+
+      <div class="topbar-group comp-group">
+        <label class="sr-only" for="composition-select">Active Composition</label>
+        <select id="composition-select" class="select-control comp-select" title="Switch composition"></select>
+        <button id="btn-new-comp" class="btn btn-primary" type="button" title="Create new composition">+ New</button>
+        <button id="btn-brag-modal" class="btn btn-accent" type="button" title="Generate launch video plan from local repository">Brag Repo</button>
+        <button id="btn-refresh" class="btn btn-ghost" type="button" title="Reload composition and runtime status">Sync</button>
+      </div>
+
+      <div class="topbar-group stage-controls-group">
+        <div class="segmented" role="group" aria-label="Aspect Ratio">
+          <button id="ratio-16-9" class="seg-btn active" type="button" data-ratio="16:9" title="16:9 YouTube 1080p">16:9</button>
+          <button id="ratio-9-16" class="seg-btn" type="button" data-ratio="9:16" title="9:16 Shorts and Reels">9:16</button>
+          <button id="ratio-1-1" class="seg-btn" type="button" data-ratio="1:1" title="1:1 Square">1:1</button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Frame Rate">
+          <button id="fps-30" class="seg-btn" type="button" data-fps="30" title="30 frames per second">30fps</button>
+          <button id="fps-60" class="seg-btn active" type="button" data-fps="60" title="60 frames per second">60fps</button>
+        </div>
+
+        <button id="btn-safe-margins" class="btn btn-toggle active" type="button" title="Toggle title and action safe margins">Safe</button>
+        <button id="btn-alpha-bg" class="btn btn-toggle" type="button" title="Toggle alpha transparency checkerboard preview">Alpha</button>
+      </div>
+
+      <div class="topbar-group status-group">
+        <span id="bridge-pill" class="pill pill-offline" title="Bridge connection state">Preview</span>
+        <span id="revision-pill" class="pill pill-rev" title="Composition revision">rev 1</span>
+        <button id="btn-theme" class="btn btn-ghost btn-icon" type="button" title="Toggle dark or light studio theme">Theme</button>
+      </div>
+    </header>
+
+    <div id="conflict-banner" class="conflict-banner hidden" role="alert">
+      <div class="conflict-text">
+        <strong id="conflict-title">Revision conflict detected (409)</strong>
+        <span id="conflict-message">Another collaborator updated this composition. Reload to preserve consistency.</span>
+      </div>
+      <div class="conflict-actions">
+        <button id="btn-conflict-reload" class="btn btn-primary" type="button">Reload Latest</button>
+        <button id="btn-conflict-dismiss" class="btn btn-ghost" type="button">Dismiss</button>
+      </div>
+    </div>
+
+    <main class="workspace" role="main">
+      <aside class="panel panel-left" aria-label="Shot Recipes and Sequence">
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>Shot Recipes</h2>
+            <span class="section-hint">Click to append</span>
+          </div>
+          <div id="recipe-grid" class="recipe-grid"></div>
+        </section>
+
+        <section class="panel-section sequence-section">
+          <div class="section-header">
+            <h2>Shot Sequence</h2>
+            <span id="shot-count-badge" class="badge">0 shots</span>
+          </div>
+          <div id="shot-list" class="shot-list" role="listbox" aria-label="Composition shots"></div>
+        </section>
+      </aside>
+
+      <section class="stage-column" aria-label="60fps Motion Canvas Stage">
+        <div class="stage-meta-bar">
+          <div class="stage-meta-left">
+            <span id="stage-comp-name" class="meta-strong">Untitled Composition</span>
+            <span id="stage-res-badge" class="meta-chip">1920x1080 @ 60fps</span>
+            <span id="stage-shot-badge" class="meta-chip accent-chip">No shot</span>
+          </div>
+          <div class="stage-meta-right">
+            <span id="stage-fps-meter" class="meta-chip mono">60.0 fps</span>
+            <span id="stage-frame-counter" class="meta-chip mono">F 0000 / 0000</span>
+          </div>
+        </div>
+
+        <div id="stage-viewport" class="stage-viewport">
+          <div id="canvas-frame" class="canvas-frame">
+            <canvas id="motion-canvas" width="1280" height="720" aria-label="Live motion graphics preview canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="timeline-dock" aria-label="Motion Timeline">
+          <div class="transport-bar">
+            <div class="transport-buttons">
+              <button id="btn-jump-start" class="btn btn-ghost btn-sm" type="button" title="Jump to start (Home)">|&lt;</button>
+              <button id="btn-step-back" class="btn btn-ghost btn-sm" type="button" title="Step back 1 frame (,)">-1f</button>
+              <button id="btn-play-pause" class="btn btn-primary btn-sm" type="button" title="Play or pause (Space)">Play</button>
+              <button id="btn-step-forward" class="btn btn-ghost btn-sm" type="button" title="Step forward 1 frame (.)">+1f</button>
+              <button id="btn-jump-end" class="btn btn-ghost btn-sm" type="button" title="Jump to end (End)">&gt;|</button>
+              <button id="btn-loop" class="btn btn-toggle btn-sm active" type="button" title="Toggle loop playback">Loop</button>
+            </div>
+
+            <div class="timecode-readout mono">
+              <span id="timecode-current">00:00:00</span>
+              <span class="timecode-sep">/</span>
+              <span id="timecode-total">00:18:00</span>
+            </div>
+
+            <div class="timeline-right-controls">
+              <button id="btn-prev-beat" class="btn btn-ghost btn-sm" type="button" title="Previous beat marker ([)">Prev Beat</button>
+              <button id="btn-next-beat" class="btn btn-ghost btn-sm" type="button" title="Next beat marker (])">Next Beat</button>
+              <label class="zoom-label" for="timeline-zoom">Zoom</label>
+              <input id="timeline-zoom" class="range-input" type="range" min="36" max="160" value="72" step="4">
+            </div>
+          </div>
+
+          <div id="timeline-scroll" class="timeline-scroll">
+            <div id="timeline-canvas-wrap" class="timeline-tracks">
+              <div id="timeline-ruler" class="timeline-ruler" role="slider" aria-label="Timeline scrubber" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"></div>
+              <div class="track-row">
+                <div class="track-label">Beats</div>
+                <div id="beat-track" class="track-lane beat-lane"></div>
+              </div>
+              <div class="track-row">
+                <div class="track-label">Shots</div>
+                <div id="shots-track" class="track-lane shots-lane"></div>
+              </div>
+              <div class="track-row">
+                <div class="track-label">Cues</div>
+                <div id="cues-track" class="track-lane cues-lane"></div>
+              </div>
+              <div id="playhead" class="playhead" aria-hidden="true">
+                <div class="playhead-head"></div>
+                <div class="playhead-line"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel panel-right" aria-label="Inspector and Pipeline">
+        <div class="tab-bar" role="tablist" aria-label="Inspector sections">
+          <button id="tab-btn-shot" class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="shot">Shot &amp; Cues</button>
+          <button id="tab-btn-brand" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brand">Brand Kit</button>
+          <button id="tab-btn-beat" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="beat">Beat-Sync</button>
+          <button id="tab-btn-export" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="export">Export &amp; VME</button>
+        </div>
+
+        <div id="tab-shot" class="tab-pane active" role="tabpanel">
+          <form id="shot-form" class="inspector-form">
+            <div class="form-row">
+              <label for="shot-title">Shot Title</label>
+              <input id="shot-title" class="text-input" type="text" placeholder="Hero Reveal">
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="shot-recipe">Recipe</label>
+                <select id="shot-recipe" class="select-control">
+                  <option value="product_launch">Product Launch / Brag</option>
+                  <option value="kinetic_typography">Kinetic Typography</option>
+                  <option value="feature_spotlight">Feature Spotlight</option>
+                  <option value="isometric_diagram">Isometric System Diagram</option>
+                  <option value="math_graph">Math / Graph Explainer</option>
+                  <option value="lower_third">Lower-Third / Bumper</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="shot-duration">Duration (s)</label>
+                <input id="shot-duration" class="text-input" type="number" min="0.5" max="60" step="0.25" value="4">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="shot-kicker">Kicker / Tag</label>
+              <input id="shot-kicker" class="text-input" type="text" placeholder="RELEASE 0.1.0">
+            </div>
+
+            <div class="form-row">
+              <label for="shot-headline">Headline</label>
+              <input id="shot-headline" class="text-input" type="text" placeholder="Ship Crisp 60fps Motion">
+            </div>
+
+            <div class="form-row">
+              <label for="shot-subtitle">Subtitle / Details</label>
+              <textarea id="shot-subtitle" class="textarea-input" rows="2" placeholder="Co-driven motion graphics for launchers, explainers, and VME"></textarea>
+            </div>
+
+            <div class="form-row">
+              <label for="shot-nodes">Diagram Nodes / Highlights (comma-separated)</label>
+              <input id="shot-nodes" class="text-input" type="text" placeholder="Canvas UI, SQLite State, HTML Export, VME Timeline">
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="shot-easing">Easing Curve</label>
+                <select id="shot-easing" class="select-control">
+                  <option value="easeOutCubic">Ease Out Cubic</option>
+                  <option value="easeInOutCubic">Ease In-Out Cubic</option>
+                  <option value="easeOutExpo">Ease Out Expo</option>
+                  <option value="easeOutBack">Ease Out Back</option>
+                  <option value="spring">Spring Pop</option>
+                  <option value="linear">Linear</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="shot-graph-mode">Graph / Style Mode</label>
+                <select id="shot-graph-mode" class="select-control">
+                  <option value="sine_wave">Harmonic Wave</option>
+                  <option value="growth_curve">Logistic Growth</option>
+                  <option value="fourier_pulse">Fourier Pulse</option>
+                  <option value="bar_comparison">Benchmark Bars</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="shot-zoom-from">Camera Zoom In</label>
+                <input id="shot-zoom-from" class="text-input" type="number" min="0.5" max="2.5" step="0.05" value="0.96">
+              </div>
+              <div class="form-row">
+                <label for="shot-zoom-to">Camera Zoom Out</label>
+                <input id="shot-zoom-to" class="text-input" type="number" min="0.5" max="2.5" step="0.05" value="1.05">
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button id="btn-save-shot" class="btn btn-primary" type="submit">Save Shot</button>
+              <button id="btn-duplicate-shot" class="btn btn-ghost" type="button">Duplicate</button>
+              <button id="btn-delete-shot" class="btn btn-danger" type="button">Delete</button>
+            </div>
+          </form>
+
+          <div class="divider"></div>
+
+          <div class="section-header">
+            <h3>Keyframe / Cue Editor</h3>
+            <button id="btn-add-keyframe" class="btn btn-ghost btn-sm" type="button">+ At Playhead</button>
+          </div>
+          <div id="keyframe-list" class="keyframe-list"></div>
+        </div>
+
+        <div id="tab-brand" class="tab-pane" role="tabpanel">
+          <div class="section-header">
+            <h3>Brand Presets</h3>
+          </div>
+          <div id="brand-preset-row" class="preset-chips"></div>
+
+          <form id="brand-form" class="inspector-form">
+            <div class="form-row">
+              <label for="brand-name">Brand Kit Name</label>
+              <input id="brand-name" class="text-input" type="text" value="Rocko Neon">
+            </div>
+
+            <div class="color-grid">
+              <label class="color-field">
+                <span>Background</span>
+                <input id="brand-bg" type="color" value="#0a0e1a">
+              </label>
+              <label class="color-field">
+                <span>Surface</span>
+                <input id="brand-surface" type="color" value="#131b2e">
+              </label>
+              <label class="color-field">
+                <span>Primary</span>
+                <input id="brand-primary" type="color" value="#38bdf8">
+              </label>
+              <label class="color-field">
+                <span>Secondary</span>
+                <input id="brand-secondary" type="color" value="#a855f7">
+              </label>
+              <label class="color-field">
+                <span>Accent</span>
+                <input id="brand-accent" type="color" value="#22d3ee">
+              </label>
+              <label class="color-field">
+                <span>Text</span>
+                <input id="brand-text" type="color" value="#f8fafc">
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label for="brand-font-heading">Heading Typography</label>
+              <select id="brand-font-heading" class="select-control">
+                <option value="system-ui, -apple-system, Segoe UI, sans-serif">Geometric Sans (System)</option>
+                <option value="Georgia, Cambria, serif">Editorial Serif</option>
+                <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Technical Mono</option>
+                <option value="Trebuchet MS, Verdana, sans-serif">Broadcast Display</option>
+              </select>
+            </div>
+
+            <div class="form-row">
+              <label for="brand-font-body">Body Typography</label>
+              <select id="brand-font-body" class="select-control">
+                <option value="system-ui, -apple-system, Segoe UI, sans-serif">Clean UI Sans</option>
+                <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Code Mono</option>
+                <option value="Georgia, Cambria, serif">Editorial Serif</option>
+              </select>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="brand-safe-margin">Safe Margin (%)</label>
+                <input id="brand-safe-margin" class="text-input" type="number" min="2" max="15" step="1" value="6">
+              </div>
+              <div class="form-row">
+                <label for="brand-intro-style">Intro / Outro Style</label>
+                <select id="brand-intro-style" class="select-control">
+                  <option value="kinetic_wipe">Kinetic Wipe</option>
+                  <option value="radial_flash">Radial Pulse</option>
+                  <option value="clean_fade">Clean Fade</option>
+                  <option value="isometric_reveal">Isometric Reveal</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="brand-logo-path">Local Logo Path (allowed root)</label>
+              <input id="brand-logo-path" class="text-input" type="text" placeholder="/mnt/e/brand/logo.svg">
+            </div>
+
+            <div class="form-actions">
+              <button id="btn-save-brand" class="btn btn-primary" type="submit">Save Brand Kit</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="tab-beat" class="tab-pane" role="tabpanel">
+          <form id="beat-form" class="inspector-form">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="beat-bpm">Tempo (BPM)</label>
+                <input id="beat-bpm" class="text-input" type="number" min="40" max="240" step="0.5" value="120">
+              </div>
+              <div class="form-row">
+                <label for="beat-offset">First Beat Offset (s)</label>
+                <input id="beat-offset" class="text-input" type="number" min="0" max="10" step="0.05" value="0">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="beat-source">Audio Marker Source</label>
+              <select id="beat-source" class="select-control">
+                <option value="rocko-daw">Rocko DAW Beat Grid</option>
+                <option value="vme">VME Audio Analysis</option>
+                <option value="manual">Manual BPM Grid</option>
+              </select>
+            </div>
+
+            <div class="form-actions">
+              <button id="btn-gen-beats" class="btn btn-ghost" type="button">Generate Grid</button>
+              <button id="btn-tap-tempo" class="btn btn-ghost" type="button">Tap Tempo</button>
+              <button id="btn-snap-cuts" class="btn btn-accent" type="button">Snap Cuts</button>
+            </div>
+
+            <div class="form-row">
+              <label for="beat-markers-text">Beat Timestamps (seconds, comma-separated)</label>
+              <textarea id="beat-markers-text" class="textarea-input mono" rows="4" placeholder="0.00, 0.50, 1.00, 1.50, 2.00"></textarea>
+            </div>
+
+            <div class="form-actions">
+              <button id="btn-attach-beats" class="btn btn-primary" type="submit">Attach Beat-Sync</button>
+            </div>
+          </form>
+
+          <div class="info-card">
+            <h4>Zero-Jitter Cut Alignment</h4>
+            <p>Beat markers align shot boundaries cleanly with Rocko DAW stems and VME voiceover tracks.</p>
+          </div>
+        </div>
+
+        <div id="tab-export" class="tab-pane" role="tabpanel">
+          <div class="inspector-form">
+            <div class="form-row">
+              <label for="export-output-dir">Output Directory (allowed root)</label>
+              <input id="export-output-dir" class="text-input mono" type="text" value="/mnt/e/rocko-motion-exports" placeholder="/mnt/e/rocko-motion-exports">
+            </div>
+
+            <div class="form-row">
+              <label for="render-backend-select">Render Plan Target</label>
+              <select id="render-backend-select" class="select-control">
+                <option value="ffmpeg">FFmpeg (1080p/4K MP4)</option>
+                <option value="hyperframes">HyperFrames Frame Capture</option>
+                <option value="openmotion">OpenMotion Pipeline</option>
+                <option value="manimgx">ManimGX Math Renderer</option>
+                <option value="effectcraft">EffectCraft Compositor</option>
+              </select>
+            </div>
+
+            <div class="export-actions-grid">
+              <button id="btn-export-html" class="btn btn-primary" type="button">Export HTML Motion</button>
+              <button id="btn-download-html" class="btn btn-ghost" type="button">Download Local HTML</button>
+              <button id="btn-render-plan" class="btn btn-accent" type="button">Build Render Plan</button>
+              <button id="btn-vme-handoff" class="btn btn-accent" type="button">VME Timeline Handoff</button>
+              <button id="btn-preflight" class="btn btn-ghost" type="button">Run Preflight</button>
+              <button id="btn-runtime-probe" class="btn btn-ghost" type="button">Probe Engines</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="section-header">
+            <h3>Engine Readiness</h3>
+            <span class="section-hint">Read-only · Zero downloads</span>
+          </div>
+          <div id="engine-cards" class="engine-cards"></div>
+
+          <div class="divider"></div>
+
+          <div class="section-header">
+            <h3>Pipeline Output / Receipt</h3>
+            <button id="btn-clear-output" class="btn btn-ghost btn-sm" type="button">Clear</button>
+          </div>
+          <pre id="pipeline-output" class="pipeline-output mono">Ready. Run Preflight, Export HTML Motion, Render Plan, or VME Handoff.</pre>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="statusbar" role="contentinfo">
+      <div class="statusbar-left">
+        <span id="status-message" class="status-message">Studio ready — 60fps offline Canvas engine active.</span>
+      </div>
+      <div class="statusbar-right mono">
+        <span id="status-storage">Storage: local preview</span>
+        <span class="status-sep">|</span>
+        <span id="status-db">DB: standby</span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">Modal</h2>
+        <button id="btn-modal-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close modal">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
