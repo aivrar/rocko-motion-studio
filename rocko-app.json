@@ -490,6 +490,9 @@
           "composition_id": {
             "type": "string"
           },
+          "name": {
+            "type": "string"
+          },
           "revision": {
             "type": "integer"
           },
@@ -881,6 +884,17 @@
             "properties": {},
             "additionalProperties": true
           },
+          "backend": {
+            "type": "string"
+          },
+          "license_disclosure": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "planned_output": {
+            "type": "string"
+          },
           "error": {
             "type": "object",
             "properties": {
@@ -1010,9 +1024,7 @@
           "issues": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {},
-              "additionalProperties": true
+              "type": "string"
             }
           },
           "render_backends": {
@@ -1067,9 +1079,7 @@
             "type": "string"
           },
           "db_health": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": true
+            "type": "string"
           },
           "render_backends": {
             "type": "object",
