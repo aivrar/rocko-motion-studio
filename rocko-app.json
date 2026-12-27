@@ -49,8 +49,42 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "compositions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "next_offset": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -148,8 +182,37 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "composition": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -177,8 +240,37 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "composition": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -292,8 +384,37 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "composition": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -367,8 +488,42 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "composition": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "brand_kit": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -473,8 +628,37 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "composition": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -527,8 +711,37 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "composition": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -567,8 +780,38 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -595,7 +838,15 @@
           },
           "backend": {
             "type": "string",
-            "enum": ["hyperframes", "ffmpeg", "manimgx", "ashen_core", "raea", "openmontage", "bloodshot"]
+            "enum": [
+              "hyperframes",
+              "ffmpeg",
+              "manimgx",
+              "ashen_core",
+              "raea",
+              "openmontage",
+              "bloodshot"
+            ]
           },
           "output_dir": {
             "type": "string"
@@ -611,8 +862,43 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "plan": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -651,8 +937,43 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "manifest": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -681,8 +1002,42 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "render_backends": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     },
@@ -703,8 +1058,47 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "storage_root": {
+            "type": "string"
+          },
+          "db_path": {
+            "type": "string"
+          },
+          "db_health": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "render_backends": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "external_renderers": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
+        "required": [
+          "ok"
+        ],
         "additionalProperties": false
       }
     }

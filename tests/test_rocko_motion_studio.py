@@ -932,6 +932,9 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
             self._assert_error_response(res)
 
     def test_sqlite_isolation_and_zero_resource_warnings(self) -> None:
+        host_db = APP_ROOT / "data" / "app.sqlite3"
+        existed_before = host_db.exists()
+        mtime_before = host_db.stat().st_mtime_ns if existed_before else None
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", ResourceWarning)
             comp_id, rev, _ = self._create_sample_composition("Resource Hygiene Reel")
@@ -951,10 +954,17 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
             (self.data_dir / "app.sqlite3").exists(),
             "Must never create data/app.sqlite3",
         )
-        self.assertFalse(
-            (APP_ROOT / "data" / "app.sqlite3").exists(),
-            "Must never create APP_ROOT/data/app.sqlite3",
-        )
+        if existed_before:
+            self.assertEqual(
+                host_db.stat().st_mtime_ns,
+                mtime_before,
+                "Must never modify pre-existing APP_ROOT/data/app.sqlite3",
+            )
+        else:
+            self.assertFalse(
+                host_db.exists(),
+                "Must never create APP_ROOT/data/app.sqlite3",
+            )
 
 
 if __name__ == "__main__":

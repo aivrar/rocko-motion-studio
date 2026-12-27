@@ -435,7 +435,7 @@ def dispatch(tool, a, ctx):
                 if len(encoded(rows)) > 27000 or len(rows) > 40:
                     rows.pop()
                     return dict(compositions=rows, templates=RECIPES, next_offset=offset+len(rows))
-            return dict(compositions=rows, templates=RECIPES, next_offset=None)
+            return dict(compositions=rows, templates=RECIPES)
         if tool in {"composition_create", "brag_from_repo"}:
             c = scan(a, roots) if tool == "brag_from_repo" else create(a, roots)
             if a.get("brand_name"):
