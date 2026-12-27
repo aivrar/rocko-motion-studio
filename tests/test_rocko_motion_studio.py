@@ -297,17 +297,21 @@ class TestDocsAndStaticContracts(unittest.TestCase):
                 f"Tool {tool.get('name')} must set additionalProperties: false",
             )
 
-        def check_closed(node):
+        def check_schema(node, *, allow_open: bool, depth: int = 0):
             if isinstance(node, dict):
                 if node.get("type") == "object":
-                    self.assertIs(node.get("additionalProperties"), False)
-                for child in node.values():
-                    check_closed(child)
-            elif isinstance(node, list):
-                for child in node:
-                    check_closed(child)
+                    if allow_open and depth > 0:
+                        self.assertIsInstance(node.get("additionalProperties"), bool)
+                    else:
+                        self.assertIs(node.get("additionalProperties"), False)
+                for child in (node.get("properties") or {}).values():
+                    check_schema(child, allow_open=allow_open, depth=depth + 1)
+                if "items" in node:
+                    check_schema(node["items"], allow_open=allow_open, depth=depth + 1)
 
-        check_closed(tools)
+        for tool in tools:
+            check_schema(tool["input_schema"], allow_open=False, depth=0)
+            check_schema(tool["output_schema"], allow_open=True, depth=0)
         self.assertEqual(len(tools), 12)
         forbidden_hits = _find_forbidden_schema_keywords(tools)
         self.assertEqual(

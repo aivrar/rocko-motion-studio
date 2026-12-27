@@ -55,7 +55,7 @@
             "items": {
               "type": "object",
               "properties": {},
-              "additionalProperties": false
+              "additionalProperties": true
             }
           },
           "templates": {
@@ -63,7 +63,7 @@
             "items": {
               "type": "object",
               "properties": {},
-              "additionalProperties": false
+              "additionalProperties": true
             }
           },
           "next_offset": {
@@ -195,7 +195,7 @@
           "composition": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -253,7 +253,7 @@
           "composition": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -397,7 +397,7 @@
           "composition": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -501,12 +501,12 @@
           "composition": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "brand_kit": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -641,7 +641,7 @@
           "composition": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -724,7 +724,7 @@
           "composition": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -881,7 +881,7 @@
           "plan": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -956,7 +956,7 @@
           "manifest": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -1014,13 +1014,13 @@
             "items": {
               "type": "object",
               "properties": {},
-              "additionalProperties": false
+              "additionalProperties": true
             }
           },
           "render_backends": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
@@ -1071,17 +1071,17 @@
           "db_health": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "render_backends": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "external_renderers": {
             "type": "object",
             "properties": {},
-            "additionalProperties": false
+            "additionalProperties": true
           },
           "error": {
             "type": "object",
