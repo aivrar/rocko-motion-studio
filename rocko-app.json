@@ -61,9 +61,7 @@
           "templates": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {},
-              "additionalProperties": true
+              "type": "string"
             }
           },
           "next_offset": {
