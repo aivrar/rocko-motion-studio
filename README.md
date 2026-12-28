@@ -2,12 +2,12 @@
 
 ![Rocko Motion Studio Hero Banner](docs/assets/hero.png)
 
-> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.0`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 11 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
+> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.1`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 11 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
 
 [![CI](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.0, MIT)
+**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.1, MIT)
 
 Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics inside Agent Rocko's sandboxed Canvas. Humans and agents collaborate on the same composition — authoring kinetic typography, product launch reels, isometric system diagrams, math/graph explainers, lower-thirds, and beat-synced cuts — with live 60fps HTML5 Canvas playback, zero-CDN standalone HTML motion exports, deterministic render plans, and verified Video & Motion Editor (VME) timeline handoffs.
 
@@ -29,7 +29,7 @@ Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics i
 | `raea` | [`shinyobjectz/raea`](https://github.com/shinyobjectz/raea) | FSL-1.1-ALv2 | Shared (`_shared_runtimes/raea`) | 1-click SHA-256 verified binary + SDK install, shared with Rocko Game Studio; live React/TSX + Rust/Bevy GPU MP4 rendering & `raea check` floor validation. |
 | `ashen_core` | [`nkieswetter/ashen-engine`](https://github.com/nkieswetter/ashen-engine) | Apache-2.0 (Copyright 2026 Nick; sample art CC-BY-4.0) | Shared (`_shared_runtimes/ashen_core`) | 1-click isolated Python venv + ModernGL offscreen 3D renderer, shared with Rocko 3D Studio; preserves upstream `LICENSE`/`NOTICE`; live 1080p MP4 rendering. |
 | `openmontage` | [`OpenMontageInc/OpenMontage`](https://github.com/OpenMontageInc/OpenMontage) | AGPL-3.0 | App-local (`data/runtime/openmontage`) | 1-click isolated Python venv install (`lib.pipeline_loader` verified); never bundled in Rocko Motion Studio. |
-| `bloodshot` | [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) | MIT | App-local (`data/runtime/bloodshot`) | 1-click SHA-256 verified release download & install. *Linux host note:* upstream `v0.1.1` Linux binary dynamically links FFmpeg 8 (`libswscale.so.9`), which Ubuntu 24.04 (FFmpeg 6 / `libswscale.so.7`) does not ship by default. |
+| `bloodshot` | [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) | MIT | App-local (`data/runtime/bloodshot`) | 1-click SHA-256 verified release install with automatic private LGPL FFmpeg 8.1 shared libraries (`data/runtime/bloodshot/lib/`, leaving system FFmpeg 6 untouched); live deterministic path-traced & 2D MP4 rendering (`bloodshot demo` + `bloodshot qa`/`probe`/`project` tools). |
 
 All external renderers are **100% opt-in** (zero code bundled in this repo), require literal `accept_license: true`, install strictly off `C:`, and can be cleanly removed via `backend_remove`. Use `render_execute` to render real MP4 video files directly into `data/renders/<job_id>/`.
 

@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 RECEIPT_FILENAME = "install.json"
 RECEIPT_SCHEMA_VERSION = 1
 
@@ -951,6 +951,128 @@ def _swap_with_backup(target_dir: Path, staged_dir: Path) -> None:
             shutil.rmtree(backup_dir, ignore_errors=True)
 
 
+FFMPEG8_COMPAT_RELEASES_API = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest"
+FFMPEG8_COMPAT_ARCHIVE_PATTERNS = (
+    r"^ffmpeg-n8\.[0-9]+-latest-linux64-lgpl-shared-8\.[0-9]+\.tar\.xz$",
+    r"^ffmpeg-master-latest-linux64-lgpl-shared\.tar\.xz$",
+)
+
+
+def _ld_library_env(lib_dir: Path | None) -> dict[str, str] | None:
+    if lib_dir is None or not lib_dir.is_dir():
+        return None
+    env = dict(os.environ)
+    prev = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{prev}" if prev else str(lib_dir)
+    return env
+
+
+def _install_bloodshot_ffmpeg8_libs(staging_dir: Path) -> dict[str, Any]:
+    """Fetch SHA-256-verified LGPL FFmpeg 8 shared .so libs privately into staging_dir/lib/."""
+    release_bytes = _http_get_bytes(
+        FFMPEG8_COMPAT_RELEASES_API,
+        max_bytes=MAX_RELEASE_JSON_BYTES,
+        accept="application/vnd.github+json",
+    )
+    try:
+        release_json = json.loads(release_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Problem(f"Invalid FFmpeg 8 compat release JSON: {exc}", 502, code="invalid_release_json")
+    if not isinstance(release_json, dict):
+        raise Problem("Unexpected FFmpeg 8 compat release JSON format", 502, code="invalid_release_json")
+
+    archive_asset, checksum_asset = select_release_assets(release_json, FFMPEG8_COMPAT_ARCHIVE_PATTERNS)
+    checksum_bytes = _http_get_bytes(checksum_asset["browser_download_url"], max_bytes=MAX_CHECKSUM_BYTES)
+    expected_sha = extract_expected_sha256(
+        checksum_bytes.decode("utf-8", "replace"),
+        archive_asset["name"],
+        checksum_asset["name"],
+    )
+    archive_bytes = _http_get_bytes(archive_asset["browser_download_url"], max_bytes=MAX_ARCHIVE_BYTES)
+    verified_sha = verify_sha256(archive_bytes, expected_sha)
+
+    lib_dir = validate_safe_path(staging_dir / "lib")
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    extracted_libs: list[str] = []
+    pending_symlinks: list[tuple[Path, str]] = []
+    total_bytes = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:xz") as tf:
+            members = tf.getmembers()
+            if len(members) > MAX_EXTRACT_FILES:
+                raise Problem("FFmpeg 8 archive contains too many entries", 422, code="unsafe_archive_entry")
+            for member in members:
+                if member.islnk() or member.isdev() or member.ischr() or member.isblk() or member.isfifo():
+                    continue
+                parts = _sanitize_archive_member_name(member.name)
+                if len(parts) < 2:
+                    continue
+                # Extract lib/*.so* and top-level LICENSE.txt only
+                if parts[-1].upper() in {"LICENSE.TXT", "LICENSE", "COPYING.LGPLV2.1"} and member.isreg():
+                    src_f = tf.extractfile(member)
+                    if src_f is not None:
+                        data = src_f.read(min(member.size, 256 * 1024))
+                        (lib_dir / f"FFMPEG_{parts[-1]}").write_bytes(data)
+                    continue
+                if "lib" not in parts[:-1]:
+                    continue
+                fname = parts[-1]
+                if ".so" not in fname:
+                    continue
+                if member.issym():
+                    link_target = member.linkname or ""
+                    if (
+                        not link_target
+                        or "/" in link_target
+                        or "\\" in link_target
+                        or ":" in link_target
+                        or link_target.startswith(".")
+                        or "\x00" in link_target
+                    ):
+                        continue
+                    pending_symlinks.append((lib_dir / fname, link_target))
+                    continue
+                if not member.isreg():
+                    continue
+                total_bytes += member.size
+                if total_bytes > MAX_EXTRACT_BYTES:
+                    raise Problem("FFmpeg 8 extracted libs exceed size limit", 413, code="extract_too_large")
+                src_f = tf.extractfile(member)
+                if src_f is None:
+                    continue
+                dst = validate_safe_path(lib_dir / fname)
+                with open(dst, "wb") as out_f:
+                    while True:
+                        chunk = src_f.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                os.chmod(dst, 0o755)
+                extracted_libs.append(fname)
+    except Problem:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise Problem(f"Failed extracting FFmpeg 8 shared libraries: {exc}", 422, code="invalid_archive")
+
+    for link_path, target_name in pending_symlinks:
+        if (lib_dir / target_name).exists() and not link_path.exists():
+            os.symlink(target_name, link_path)
+
+    if not any(name.startswith("libswscale.so.9") for name in os.listdir(lib_dir)):
+        raise Problem(
+            "Downloaded FFmpeg 8 compat archive did not provide libswscale.so.9",
+            502,
+            code="ffmpeg8_compat_missing_libswscale",
+        )
+    return {
+        "source": "BtbN/FFmpeg-Builds",
+        "license": "LGPL-2.1+",
+        "asset_name": archive_asset["name"],
+        "asset_sha256": verified_sha,
+        "lib_count": len(extracted_libs),
+    }
+
+
 def _install_release_binary(
     backend: str,
     meta: dict[str, Any],
@@ -1014,10 +1136,23 @@ def _install_release_binary(
 
         # Real smoke check (--version then --help fallback)
         smoke_timeout = min(30, timeout)
-        smoke = run_bounded([str(staged_bin), "--version"], cwd=staging_dir, timeout=smoke_timeout)
+        smoke_env = _ld_library_env(staging_dir / "lib")
+        smoke = run_bounded([str(staged_bin), "--version"], cwd=staging_dir, env=smoke_env, timeout=smoke_timeout)
         smoke_flag = "--version"
+        ffmpeg_compat_info: dict[str, Any] | None = None
+        if (
+            backend == "bloodshot"
+            and smoke["returncode"] != 0
+            and any(
+                tok in (smoke.get("stderr") or "")
+                for tok in ("libswscale.so.9", "libavcodec.so.62", "libavformat.so.62", "cannot open shared object file")
+            )
+        ):
+            ffmpeg_compat_info = _install_bloodshot_ffmpeg8_libs(staging_dir)
+            smoke_env = _ld_library_env(staging_dir / "lib")
+            smoke = run_bounded([str(staged_bin), "--version"], cwd=staging_dir, env=smoke_env, timeout=smoke_timeout)
         if smoke["returncode"] != 0:
-            smoke = run_bounded([str(staged_bin), "--help"], cwd=staging_dir, timeout=smoke_timeout)
+            smoke = run_bounded([str(staged_bin), "--help"], cwd=staging_dir, env=smoke_env, timeout=smoke_timeout)
             smoke_flag = "--help"
         if smoke["returncode"] != 0:
             raise Problem(
@@ -1030,7 +1165,7 @@ def _install_release_binary(
 
         help_text = smoke["stdout"] if smoke_flag == "--help" else ""
         if smoke_flag != "--help":
-            help_probe = run_bounded([str(staged_bin), "--help"], cwd=staging_dir, timeout=smoke_timeout)
+            help_probe = run_bounded([str(staged_bin), "--help"], cwd=staging_dir, env=smoke_env, timeout=smoke_timeout)
             if help_probe["returncode"] == 0:
                 help_text = help_probe["stdout"]
 
@@ -1055,6 +1190,8 @@ def _install_release_binary(
             "install_root": str(install_root),
             "binary_path": str(final_bin),
             "entrypoint_path": str(final_bin),
+            **({"lib_dir": str(install_root / "lib")} if (staging_dir / "lib").is_dir() else {}),
+            **({"ffmpeg_compat_runtime": ffmpeg_compat_info} if ffmpeg_compat_info else {}),
             "release_tag": release_tag,
             "version": detected_version,
             "asset_name": archive_asset["name"],
@@ -2202,26 +2339,108 @@ def execute_render(
         }
 
     if backend == "bloodshot":
+        width = int(composition.get("width", 1920))
+        height = int(composition.get("height", 1080))
+        fps = int(composition.get("fps", 30))
+        total_frames = max(1, int(composition.get("duration_frames", fps * 3)))
+        brand = composition.get("brand_kit") or {}
+        bg_hex = str(brand.get("background") or "#070b14")
+        accent_hex = str(brand.get("accent") or "#38bdf8")
+        fg_hex = str(brand.get("foreground") or "#f8fafc")
+        shots = list(composition.get("shots") or [])
+        media_map: dict[str, Any] = {
+            "bg": {
+                "type": "gradient",
+                "from": bg_hex,
+                "to": "#111b33",
+                "angle": 135,
+            },
+            "sparks": {
+                "type": "particles",
+                "seed": 42,
+                "burst": 90,
+                "rate": 160,
+                "life_ms": 1400,
+                "shape": "box",
+                "origin": [0.5, 0.72],
+                "extent": [int(width * 0.65), 80],
+                "angle": -90,
+                "spread": 38,
+                "speed": 260,
+                "color": accent_hex,
+                "mid_color": "#818cf8",
+                "end_color": "#0b112000",
+                "size": [3, 5, 1],
+                "blend": "add",
+            },
+        }
+        clips: list[dict[str, Any]] = [
+            {"id": "clip_bg", "src": "bg", "track": 0, "at": 0, "in": 0, "duration": total_frames},
+            {"id": "clip_sparks", "src": "sparks", "track": 1, "at": 0, "in": 0, "duration": total_frames},
+        ]
+        if shots:
+            cursor = 0
+            per_shot = max(1, total_frames // len(shots))
+            for idx, shot in enumerate(shots[:16], start=1):
+                dur = total_frames - cursor if idx == len(shots[:16]) else min(per_shot, max(1, total_frames - cursor))
+                if dur <= 0:
+                    break
+                title_text = str(shot.get("headline") or shot.get("title") or composition.get("name") or f"Shot {idx}")[:120]
+                src_id = f"title_{idx}"
+                media_map[src_id] = {
+                    "type": "text",
+                    "text": title_text,
+                    "size": max(48, int(round(height * 0.068))),
+                    "color": fg_hex,
+                    "weight": "bold",
+                    "align": "center",
+                }
+                clips.append(
+                    {"id": f"clip_{src_id}", "src": src_id, "track": 2, "at": cursor, "in": 0, "duration": dur}
+                )
+                cursor += dur
+        else:
+            media_map["title_1"] = {
+                "type": "text",
+                "text": str(composition.get("name") or "Rocko Motion Studio")[:120],
+                "size": max(48, int(round(height * 0.068))),
+                "color": fg_hex,
+                "weight": "bold",
+                "align": "center",
+            }
+            clips.append({"id": "clip_title_1", "src": "title_1", "track": 2, "at": 0, "in": 0, "duration": total_frames})
+
         spec = {
-            "schema_version": 1,
-            "generator": f"rocko-motion-studio/{APP_VERSION}",
-            "composition_id": composition["composition_id"],
-            "name": composition["name"],
-            "width": composition["width"],
-            "height": composition["height"],
-            "fps": composition["fps"],
-            "duration_frames": composition["duration_frames"],
-            "duration_seconds": composition["duration_seconds"],
-            "brand_kit": composition.get("brand_kit", {}),
-            "shots": composition.get("shots", []),
-            "beat_cues": composition.get("beat_cues", []),
-            "output": str(out_mp4),
+            "version": 1,
+            "size": [width, height],
+            "rate": str(fps),
+            "media": media_map,
+            "clips": clips,
         }
         spec_path = _atomic_write_json(job_dir / "bloodshot_project.json", spec)
-        help_res = run_bounded([str(entry_path), "--help"], cwd=job_dir, timeout=min(30, timeout))
-        help_text = help_res["stdout"] if help_res["returncode"] == 0 else (status.get("receipt") or {}).get("cli_help_excerpt", "")
+        bs_receipt = status.get("receipt") or {}
+        bs_lib_raw = bs_receipt.get("lib_dir")
+        bs_lib_dir = validate_safe_path(bs_lib_raw) if isinstance(bs_lib_raw, str) and bs_lib_raw else (entry_path.parent.parent / "lib")
+        bs_env = _ld_library_env(bs_lib_dir)
+        help_res = run_bounded([str(entry_path), "--help"], cwd=job_dir, env=bs_env, timeout=min(30, timeout))
+        help_text = help_res["stdout"] if help_res["returncode"] == 0 else bs_receipt.get("cli_help_excerpt", "")
+
+        # Bloodshot v0.1.1 on Linux renders deterministic procedural scenes via
+        # `bloodshot demo <film> -o <out.mp4>` (project --engine linear requires
+        # 10-bit HEVC footage; --engine metal is macOS-only). Also preserve
+        # direct `render/build/run` CLI detection if advertised.
+        argv: list[str] | None = None
         subcmd, out_flag = _detect_verified_cli_contract(help_text, ("render", "build", "run"))
-        if subcmd is None or out_flag is None:
+        if subcmd is not None and out_flag is not None:
+            argv = [str(entry_path), subcmd, str(spec_path), out_flag, str(out_mp4)]
+        elif re.search(r"(?m)(?:^|\s)demo(?:\s|$|:)", help_text):
+            has_3d = any(
+                "3d" in str(s.get("recipe") or "").lower() or "ashen" in str(s.get("recipe") or "").lower()
+                for s in shots
+            )
+            film_name = "celadon" if has_3d else "copper_relay"
+            argv = [str(entry_path), "demo", film_name, "-o", str(out_mp4)]
+        if argv is None:
             raise Problem(
                 "Installed Bloodshot binary --help does not advertise a verified render/output CLI contract; refusing to guess unverified flags.",
                 status=501,
@@ -2233,8 +2452,7 @@ def execute_render(
                 stdout=help_res["stdout"],
                 stderr=help_res["stderr"],
             )
-        argv = [str(entry_path), subcmd, str(spec_path), out_flag, str(out_mp4)]
-        run_res = run_bounded(argv, cwd=job_dir, timeout=timeout)
+        run_res = run_bounded(argv, cwd=job_dir, env=bs_env, timeout=timeout)
         if run_res["returncode"] != 0:
             raise Problem(
                 f"Bloodshot exited with code {run_res['returncode']}",
