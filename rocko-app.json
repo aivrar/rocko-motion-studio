@@ -332,23 +332,53 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "properties": {},
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "src": {
+                      "type": "string"
+                    }
+                  },
                   "additionalProperties": false
                 }
               },
               "nodes": {
                 "type": "array",
                 "items": {
-                  "type": "object",
-                  "properties": {},
-                  "additionalProperties": false
+                  "type": "string"
                 }
               },
               "keyframes": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "properties": {},
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "time_pct": {
+                      "type": "number"
+                    },
+                    "t": {
+                      "type": "number"
+                    },
+                    "property": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "number"
+                    },
+                    "easing": {
+                      "type": "string"
+                    }
+                  },
                   "additionalProperties": false
                 }
               },
@@ -357,6 +387,39 @@
               },
               "easing": {
                 "type": "string"
+              },
+              "duration": {
+                "type": "number"
+              },
+              "kicker": {
+                "type": "string"
+              },
+              "headline": {
+                "type": "string"
+              },
+              "subtitle": {
+                "type": "string"
+              },
+              "graph_mode": {
+                "type": "string"
+              },
+              "camera": {
+                "type": "object",
+                "properties": {
+                  "zoom_from": {
+                    "type": "number"
+                  },
+                  "zoom_to": {
+                    "type": "number"
+                  },
+                  "pan_x": {
+                    "type": "number"
+                  },
+                  "pan_y": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false
