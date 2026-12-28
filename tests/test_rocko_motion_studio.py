@@ -263,7 +263,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.2.1")
+        self.assertEqual(manifest.get("version"), "0.2.2")
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -973,3 +973,46 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+class TestUiShotEditCompatibility(unittest.TestCase):
+    def test_ui_recipe_shot_edit_camera_and_string_nodes(self):
+        spec = importlib.util.spec_from_file_location("rms_main_ui_compat", str(MAIN_PATH))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {
+                "app_data_dir": td,
+                "storage_dir": td,
+                "workspace_dir": td,
+                "workspace_root": td,
+                "allowed_roots": [td],
+                "read_only": False,
+            }
+            cr = mod.invoke("composition_create", {"name": "UI Compat", "width": 1920, "height": 1080, "fps": 60, "duration_seconds": 16}, ctx)
+            self.assertTrue(cr.get("ok"), cr)
+            comp = cr.get("composition") or cr.get("result") or cr
+            cid = comp.get("composition_id") or cr.get("composition_id")
+            rev = comp.get("revision") or cr.get("revision") or 1
+            res = mod.invoke("shot_edit", {
+                "composition_id": cid,
+                "operation": "add",
+                "expected_revision": rev,
+                "shot": {
+                    "shot_id": "shot_ui_1",
+                    "recipe": "product_launch",
+                    "title": "Launch Hero",
+                    "duration": 4,
+                    "kicker": "ROCKO APP",
+                    "headline": "Ship Fast",
+                    "subtitle": "Clean 60fps canvas.",
+                    "nodes": ["60fps Canvas", "SQLite Co-Drive"],
+                    "easing": "easeOutCubic",
+                    "graph_mode": "harmonic",
+                    "camera": {"zoom_from": 0.94, "zoom_to": 1.04, "pan_x": 0, "pan_y": 0},
+                    "keyframes": [{"id": "kf_0", "time_pct": 0, "property": "opacity", "value": 0, "easing": "easeOutCubic"}],
+                },
+            }, ctx)
+            self.assertTrue(res.get("ok"), res)
+            shots = (res.get("composition") or res).get("shots") or []
+            self.assertEqual(shots[-1]["nodes"][0]["label"], "60fps Canvas")
+

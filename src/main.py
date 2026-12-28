@@ -228,8 +228,10 @@ def edit_shot(c, a):
     if type(start) != int or type(duration) != int or start < 0 or duration < 1 or start+duration > c["duration_frames"]:
         raise Problem("Shot exceeds composition bounds")
     shot.update(start_frame=start, duration_frames=duration)
+    if "nodes" in shot and isinstance(shot["nodes"], list):
+        shot["nodes"] = [({"label": x} if isinstance(x, str) else x) for x in shot["nodes"]]
     for field in ("layers", "keyframes", "nodes"):
-        if not all(isinstance(x, dict) for x in shot.get(field, [])) or not isinstance(shot.get(field, []), list):
+        if not isinstance(shot.get(field, []), list) or not all(isinstance(x, dict) for x in shot.get(field, [])):
             raise Problem(f"Invalid {field}")
     if old is None:
         shots.append(shot)
