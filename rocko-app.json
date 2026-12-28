@@ -16,8 +16,8 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.2.1",
-  "description": "Code-first motion graphics and launch video studio.",
+  "version": "0.3.0",
+  "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
   "permissions": [
     "data.read",
     "data.write",
@@ -1053,7 +1053,7 @@
     },
     {
       "name": "runtime_status",
-      "description": "Inspect storage and PATH presence. Opt-in renderers include ashen_core (nkieswetter/ashen-engine, Apache-2.0, Copyright 2026 Nick), raea (shinyobjectz/raea, FSL-1.1-ALv2), openmontage (OpenMontageInc/OpenMontage, AGPL-3.0) and bloodshot (anomalyco/bloodshot, MIT).",
+      "description": "Inspect portable storage, SHARED_RUNTIMES, local runtimes, and PATH for opt-in renderers: ashen_core (Apache-2.0/CC-BY-4.0), raea (FSL-1.1-ALv2), openmontage (AGPL-3.0), and bloodshot (MIT).",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -1075,6 +1075,12 @@
           "storage_root": {
             "type": "string"
           },
+          "shared_runtimes_dir": {
+            "type": "string"
+          },
+          "local_runtimes_dir": {
+            "type": "string"
+          },
           "db_path": {
             "type": "string"
           },
@@ -1090,6 +1096,409 @@
             "type": "object",
             "properties": {},
             "additionalProperties": true
+          },
+          "backends": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "backend_install",
+      "description": "Install an opt-in external render engine (raea, ashen_core, bloodshot, or openmontage) on user consent with explicit accept_license=true, SHA-256 verification, isolated runtimes, and smoke checks.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "raea",
+              "ashen_core",
+              "bloodshot",
+              "openmontage"
+            ]
+          },
+          "accept_license": {
+            "type": "boolean"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "backend"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "already_installed": {
+            "type": "boolean"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "managed": {
+            "type": "boolean"
+          },
+          "shared_runtime": {
+            "type": "boolean"
+          },
+          "shared_apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "install_root": {
+            "type": "string"
+          },
+          "installed_path": {
+            "type": "string"
+          },
+          "receipt_path": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "release_tag": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "upstream_repo": {
+            "type": "string"
+          },
+          "upstream_url": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "license_url": {
+            "type": "string"
+          },
+          "license_text": {
+            "type": "string"
+          },
+          "attribution": {
+            "type": "string"
+          },
+          "notice_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "smoke_check": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "receipt": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "code": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "backend_remove",
+      "description": "Remove a verified Motion Studio managed installation of an external render engine. Never removes PATH installations and surfaces shared-runtime impact.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "raea",
+              "ashen_core",
+              "bloodshot",
+              "openmontage"
+            ]
+          }
+        },
+        "required": [
+          "backend"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          },
+          "removed_path": {
+            "type": "string"
+          },
+          "shared_runtime": {
+            "type": "boolean"
+          },
+          "affected_apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shared_impact_warning": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "render_execute",
+      "description": "Render a composition under data/renders/<job_id>/ using an installed external engine (raea, ashen_core, bloodshot, or openmontage) with bounded timeout, output verification, and log capture.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write",
+        "workspace.read",
+        "workspace.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "raea",
+              "ashen_core",
+              "bloodshot",
+              "openmontage"
+            ]
+          },
+          "output_name": {
+            "type": "string"
+          },
+          "tsx_source": {
+            "type": "string"
+          },
+          "run_check": {
+            "type": "boolean"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "expected_sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "composition_id",
+          "backend"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "runtime_source": {
+            "type": "string"
+          },
+          "job_dir": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "output_format": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": "number"
+          },
+          "duration_measured": {
+            "type": "boolean"
+          },
+          "composition_duration_seconds": {
+            "type": "number"
+          },
+          "mp4_encoded": {
+            "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "frame_count": {
+            "type": "integer"
+          },
+          "frames_dir": {
+            "type": "string"
+          },
+          "project_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "check_result": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "logs_truncated": {
+            "type": "boolean"
+          },
+          "elapsed_seconds": {
+            "type": "number"
+          },
+          "license_disclosure": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "code": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
           },
           "error": {
             "type": "object",

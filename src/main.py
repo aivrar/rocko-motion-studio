@@ -6,36 +6,39 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+try:
+    from . import backends as _backends
+except ImportError:
+    _SRC_DIR = str(Path(__file__).resolve().parent)
+    if _SRC_DIR not in sys.path:
+        sys.path.insert(0, _SRC_DIR)
+    import backends as _backends
+
 APP = Path(__file__).resolve().parents[1]
-RECIPES = ["Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
-           "Isometric System Diagram", "Math/Graph Explainer", "Lower-Third / Bumper",
-           "3D Cinematic Shot (Ashen Core)"]
-EXTERNAL = {
-    "ashen_core": dict(repo="nkieswetter/ashen-engine", license="Apache-2.0",
-                       copyright="Copyright 2026 Nick", task="offscreen_3d",
-                       description="Python 3.14 ModernGL cinematic 3D offscreen renderer"),
-    "raea": dict(repo="shinyobjectz/raea", license="FSL-1.1-ALv2", task="local_gpu_render",
-                 description="React/TypeScript and Rust/Bevy local GPU renderer"),
-    "openmontage": dict(repo="OpenMontageInc/OpenMontage", license="AGPL-3.0",
-                        task="video_production", description="Agentic AI video production pipeline"),
-    "bloodshot": dict(repo="anomalyco/bloodshot", license="MIT", task="film_render",
-                      description="Code-first film studio runner"),
-}
+APP_VERSION = _backends.APP_VERSION
+Problem = _backends.Problem
+RECIPES = [
+    "Product Launch / Brag",
+    "Kinetic Typography",
+    "Feature Spotlight",
+    "Isometric System Diagram",
+    "Math/Graph Explainer",
+    "Lower-Third / Bumper",
+    "3D Cinematic Shot (Ashen Core)",
+]
+EXTERNAL = _backends.LEGACY_EXTERNAL
 READ = {"composition_list", "composition_get", "preflight", "runtime_status"}
 EXPORT = {"export_html_motion", "render_plan", "vme_handoff"}
 EDIT = {"composition_create", "brag_from_repo", "brand_kit_save", "shot_edit", "beat_sync_attach"}
-
-
-class Problem(ValueError):
-    def __init__(self, message, status=400, **details):
-        super().__init__(message)
-        self.status = status
-        self.details = details
+RUNTIME_ADMIN = {"backend_install", "backend_remove"}
+RENDER_EXEC = {"render_execute"}
+ALL_TOOLS = READ | EDIT | EXPORT | RUNTIME_ADMIN | RENDER_EXEC
 
 
 def encoded(obj):
@@ -49,23 +52,33 @@ def check_size(result):
 
 
 def safe(path):
-    value = os.fspath(path)
-    if not value or any(c in value for c in ("\\", ":", "\x00")):
-        raise Problem("Unsafe path")
-    p = Path(value)
-    if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in p.parts):
-        raise Problem("Restricted path")
-    if any(x.is_symlink() for x in (p, *p.parents)):
-        raise Problem("Symbolic links are restricted")
-    return p.absolute()
+    return _backends.validate_safe_path(path)
 
 
 def locations(ctx):
     base = safe(ctx.get("state_root") or os.getenv("ROCKO_APP_STATE_ROOT") or APP)
-    data = safe(ctx.get("data_dir") or os.getenv("ROCKO_APP_DATA_DIR") or base / "data")
-    roots = [base, data, Path("/mnt/e"), Path("/var/lib/agent-rocko")]
-    if ctx.get("workspace_root"):
-        roots.append(safe(ctx["workspace_root"]))
+    data_raw = (
+        ctx.get("data_dir")
+        or ctx.get("app_data_dir")
+        or ctx.get("storage_dir")
+        or os.getenv("ROCKO_APP_DATA_DIR")
+        or (base / "data")
+    )
+    data = safe(data_raw)
+    roots = [base, data]
+    for key in ("workspace_root", "workspace_dir"):
+        val = ctx.get(key)
+        if val:
+            root = safe(val)
+            if root not in roots:
+                roots.append(root)
+    extra_roots = ctx.get("allowed_roots")
+    if isinstance(extra_roots, (list, tuple)):
+        for entry in extra_roots:
+            if entry:
+                root = safe(entry)
+                if root not in roots:
+                    roots.append(root)
     return safe(data / "motion_studio.sqlite3"), roots
 
 
@@ -97,9 +110,15 @@ def database(path, write):
         db.close()
 
 
-def engines():
-    return {key: bool(shutil.which(key)) for key in
-            ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft", *EXTERNAL)}
+def engines(data_dir=None):
+    if data_dir is not None:
+        render_map, _ = _backends.discover_all_engines(data_dir)
+        return render_map
+    result = {}
+    for key in ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft", *EXTERNAL):
+        found, _, _ = _backends.safe_which(key)
+        result[key] = found
+    return result
 
 
 def number(value, low, high):
@@ -139,14 +158,25 @@ def create(a, roots):
     fps = a.get("fps", 60)
     if type(fps) != int or fps not in (30, 60):
         raise Problem("FPS must be 30 or 60")
-    duration = number(a.get("duration_seconds", a.get("duration", 30)), 1/fps, 3600)
+    duration = number(a.get("duration_seconds", a.get("duration", 30)), 1 / fps, 3600)
     cid = a.get("composition_id", uuid.uuid4().hex)
     if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", cid):
         raise Problem("Invalid composition_id")
-    return dict(composition_id=cid, name=label(a.get("name", "Untitled composition")),
-                revision=1, fps=fps, width=w, height=h, resolution=[w,h], aspect_ratio=aspect,
-                duration_seconds=round(duration*fps)/fps, duration_frames=round(duration*fps),
-                brand_kit=brand(a.get("brand_kit", {}), roots), shots=[], beat_cues=[])
+    return dict(
+        composition_id=cid,
+        name=label(a.get("name", "Untitled composition")),
+        revision=1,
+        fps=fps,
+        width=w,
+        height=h,
+        resolution=[w, h],
+        aspect_ratio=aspect,
+        duration_seconds=round(duration * fps) / fps,
+        duration_frames=round(duration * fps),
+        brand_kit=brand(a.get("brand_kit", {}), roots),
+        shots=[],
+        beat_cues=[],
+    )
 
 
 def scan(a, roots):
@@ -162,25 +192,45 @@ def scan(a, roots):
             if name.endswith(".json"):
                 title = json.loads(excerpt).get("name", title)
             else:
-                headings = [line.strip("# ")[:160] for line in excerpt.splitlines()
-                            if line.startswith("#")][:4]
+                headings = [
+                    line.strip("# ")[:160]
+                    for line in excerpt.splitlines()
+                    if line.startswith("#")
+                ][:4]
     for folder in (repo, safe(repo / "screenshots")):
         if folder.is_dir():
             for p in sorted(folder.iterdir()):
-                if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and not p.is_symlink() and p.is_file():
+                if (
+                    p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                    and not p.is_symlink()
+                    and p.is_file()
+                ):
                     images.append(str(p))
                     if len(images) == 6:
                         break
             if len(images) == 6:
                 break
-    c = create({**a, "name": a.get("name", title), "duration_seconds":
-                number(a.get("duration_seconds", 45), 30, 60)}, roots)
+    c = create(
+        {
+            **a,
+            "name": a.get("name", title),
+            "duration_seconds": number(a.get("duration_seconds", 45), 30, 60),
+        },
+        roots,
+    )
     captions = [title, *(headings or ["Features", "In action"]), "Get started"]
     for i, caption in enumerate(captions):
-        start = i*c["duration_frames"]//len(captions)
-        end = (i+1)*c["duration_frames"]//len(captions)
-        c["shots"].append(dict(shot_id=f"shot-{i+1}", title=caption, start_frame=start,
-                               duration_frames=end-start, layers=[dict(type="text", text=caption)]))
+        start = i * c["duration_frames"] // len(captions)
+        end = (i + 1) * c["duration_frames"] // len(captions)
+        c["shots"].append(
+            dict(
+                shot_id=f"shot-{i + 1}",
+                title=caption,
+                start_frame=start,
+                duration_frames=end - start,
+                layers=[dict(type="text", text=caption)],
+            )
+        )
     c["screenshots"] = images
     return c
 
@@ -223,9 +273,18 @@ def edit_shot(c, a):
     if op not in ("add", "update"):
         raise Problem("Unknown shot operation")
     shot = {**(old or {}), **patch, "shot_id": sid}
-    start = shot.get("start_frame", round(number(shot.get("start_seconds", 0), 0, 3600)*c["fps"]))
-    duration = shot.get("duration_frames", round(number(shot.get("duration_seconds", min(3, c["duration_seconds"])), 0, 3600)*c["fps"]))
-    if type(start) != int or type(duration) != int or start < 0 or duration < 1 or start+duration > c["duration_frames"]:
+    start = shot.get("start_frame", round(number(shot.get("start_seconds", 0), 0, 3600) * c["fps"]))
+    duration = shot.get(
+        "duration_frames",
+        round(number(shot.get("duration_seconds", min(3, c["duration_seconds"])), 0, 3600) * c["fps"]),
+    )
+    if (
+        type(start) != int
+        or type(duration) != int
+        or start < 0
+        or duration < 1
+        or start + duration > c["duration_frames"]
+    ):
         raise Problem("Shot exceeds composition bounds")
     shot.update(start_frame=start, duration_frames=duration)
     for field in ("layers", "keyframes", "nodes"):
@@ -241,29 +300,31 @@ def attach(c, a):
     times = a.get("timestamps", a.get("beat_grid"))
     bpm = number(a.get("bpm", 120), 1, 600)
     if times is None:
-        count = math.ceil(c["duration_seconds"]*bpm/60)
+        count = math.ceil(c["duration_seconds"] * bpm / 60)
         if count > 1200:
             raise Problem("Beat grid exceeds capacity", 413)
-        times = [i*60/bpm for i in range(count)]
+        times = [i * 60 / bpm for i in range(count)]
     if not isinstance(times, list):
         raise Problem("Expected timestamp array")
-    frames = sorted({round(number(t, 0, c["duration_seconds"])*c["fps"]) for t in times})
+    frames = sorted({round(number(t, 0, c["duration_seconds"]) * c["fps"]) for t in times})
     if a.get("snap_cuts") and frames:
         from bisect import bisect_left
+
         for shot in c["shots"]:
             start = shot["start_frame"]
             pos = bisect_left(frames, start)
-            nearby = frames[max(0, pos-1):pos+1]
-            snapped = min(nearby, key=lambda f: (abs(f-start), f))
+            nearby = frames[max(0, pos - 1) : pos + 1]
+            snapped = min(nearby, key=lambda f: (abs(f - start), f))
             end = start + shot["duration_frames"]
             if snapped < end:
-                shot.update(start_frame=snapped, duration_frames=end-snapped)
+                shot.update(start_frame=snapped, duration_frames=end - snapped)
     c["bpm"] = bpm
-    c["beat_cues"] = [dict(frame=f, time_seconds=f/c["fps"]) for f in frames]
+    c["beat_cues"] = [dict(frame=f, time_seconds=f / c["fps"]) for f in frames]
 
 
-def preflight(c, roots):
+def preflight(c, roots, data_dir=None):
     issues = []
+
     def inspect(obj):
         if isinstance(obj, list):
             for item in obj:
@@ -275,11 +336,16 @@ def preflight(c, roots):
                         issues.append(f"Missing asset: {str(v)[:200]}")
                 else:
                     inspect(v)
+
     inspect(c)
     for s in c["shots"]:
-        if s["start_frame"] < 0 or s["duration_frames"] < 1 or s["start_frame"]+s["duration_frames"] > c["duration_frames"]:
+        if (
+            s["start_frame"] < 0
+            or s["duration_frames"] < 1
+            or s["start_frame"] + s["duration_frames"] > c["duration_frames"]
+        ):
             issues.append("Shot outside timeline")
-    return dict(ready=not issues, issues=issues[:40], render_backends=engines())
+    return dict(ready=not issues, issues=issues[:40], render_backends=engines(data_dir))
 
 
 PLAYER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Motion playback</title>
@@ -353,7 +419,7 @@ def export(tool, c, a, roots, data):
     backend = a.get("backend", "hyperframes") if tool == "render_plan" else None
     if tool == "render_plan" and backend not in ("hyperframes", "ffmpeg", "manimgx", *EXTERNAL):
         raise Problem("Unknown render backend")
-    checks = preflight(c, roots)
+    checks = preflight(c, roots, data)
     if not checks["ready"]:
         raise Problem("Composition failed preflight", 422, issues=checks["issues"])
     folder = contained(a.get("output_dir", str(data / "exports" / c["composition_id"])), roots, data)
@@ -364,77 +430,190 @@ def export(tool, c, a, roots, data):
     receipt = publish(folder, html_name, html)
     if tool == "export_html_motion":
         return {**receipt, "output_path": receipt["path"]}
-    clips = [dict(shot_id=s["shot_id"], start_frame=s["start_frame"], duration_frames=s["duration_frames"],
-                  source_in_frame=s["start_frame"], source=html_name) for s in c["shots"]]
-    timeline = dict(schema_version=1, composition_id=c["composition_id"], revision=c["revision"],
-                    width=c["width"], height=c["height"], fps=c["fps"], duration_frames=c["duration_frames"],
-                    source=receipt, clips=clips, overlays=[dict(shot_id=s["shot_id"], layers=s.get("layers", []))
-                    for s in c["shots"]], beat_cues=c["beat_cues"])
+    clips = [
+        dict(
+            shot_id=s["shot_id"],
+            start_frame=s["start_frame"],
+            duration_frames=s["duration_frames"],
+            source_in_frame=s["start_frame"],
+            source=html_name,
+        )
+        for s in c["shots"]
+    ]
+    timeline = dict(
+        schema_version=1,
+        composition_id=c["composition_id"],
+        revision=c["revision"],
+        width=c["width"],
+        height=c["height"],
+        fps=c["fps"],
+        duration_frames=c["duration_frames"],
+        source=receipt,
+        clips=clips,
+        overlays=[dict(shot_id=s["shot_id"], layers=s.get("layers", [])) for s in c["shots"]],
+        beat_cues=c["beat_cues"],
+    )
     if tool == "vme_handoff":
         payload = encoded(timeline)
         result = {"manifest": timeline}
     elif backend in EXTERNAL:
         renderer = EXTERNAL[backend]
         disclosure = {key: renderer[key] for key in ("repo", "license", "copyright") if key in renderer}
-        plan = dict(backend=backend, mode="external_handoff", task=renderer["task"],
-                    parameters=dict(width=c["width"], height=c["height"], fps=c["fps"],
-                                    start_frame=0, duration_frames=c["duration_frames"],
-                                    shots=c["shots"], brand_kit=c["brand_kit"]),
-                    planned_output=dict(format="mp4", path=str(safe(folder / f"{backend}.mp4"))),
-                    timeline=timeline, license_disclosure=disclosure)
+        plan = dict(
+            backend=backend,
+            mode="external_handoff",
+            task=renderer["task"],
+            parameters=dict(
+                width=c["width"],
+                height=c["height"],
+                fps=c["fps"],
+                start_frame=0,
+                duration_frames=c["duration_frames"],
+                shots=c["shots"],
+                brand_kit=c["brand_kit"],
+            ),
+            planned_output=dict(format="mp4", path=str(safe(folder / f"{backend}.mp4"))),
+            timeline=timeline,
+            license_disclosure=disclosure,
+        )
         payload = encoded(plan)
         result = {"plan": plan, "license_disclosure": disclosure}
     else:
-        plan = dict(frame_capture=dict(engine="hyperframes", entry=receipt["path"],
-                    seek_function="renderFrame", frames=c["duration_frames"],
-                    output=str(folder / "frame-%06d.png")), fps=c["fps"],
-                    manimgx=dict(optional=True, scenes=[s["shot_id"] for s in c["shots"]]),
-                    ffmpeg_argv=["ffmpeg", "-framerate", str(c["fps"]), "-start_number", "0", "-i",
-                    str(folder / "frame-%06d.png"), "-frames:v", str(c["duration_frames"]),
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / "motion.mp4")],
-                    timeline=timeline)
+        plan = dict(
+            frame_capture=dict(
+                engine="hyperframes",
+                entry=receipt["path"],
+                seek_function="renderFrame",
+                frames=c["duration_frames"],
+                output=str(folder / "frame-%06d.png"),
+            ),
+            fps=c["fps"],
+            manimgx=dict(optional=True, scenes=[s["shot_id"] for s in c["shots"]]),
+            ffmpeg_argv=[
+                "ffmpeg",
+                "-framerate",
+                str(c["fps"]),
+                "-start_number",
+                "0",
+                "-i",
+                str(folder / "frame-%06d.png"),
+                "-frames:v",
+                str(c["duration_frames"]),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(folder / "motion.mp4"),
+            ],
+            timeline=timeline,
+        )
         payload = encoded(plan)
         result = {"plan": plan}
     if len(encoded(result)) > 29000:
         result = {"composition_id": c["composition_id"], "clip_count": len(clips)}
         if backend in EXTERNAL:
-            result.update(backend=backend, license_disclosure=disclosure,
-                          planned_output=plan["planned_output"])
-    info = publish(folder, tool+"-"+hashlib.sha256(payload).hexdigest()+".json", payload)
+            result.update(
+                backend=backend,
+                license_disclosure=disclosure,
+                planned_output=plan["planned_output"],
+            )
+    info = publish(folder, tool + "-" + hashlib.sha256(payload).hexdigest() + ".json", payload)
     return {**result, **info, "output_path": info["path"]}
 
 
 def response(c):
-    return dict(composition=c, composition_id=c["composition_id"], revision=c["revision"],
-                sha256=hashlib.sha256(encoded(c)).hexdigest())
+    return dict(
+        composition=c,
+        composition_id=c["composition_id"],
+        revision=c["revision"],
+        sha256=hashlib.sha256(encoded(c)).hexdigest(),
+    )
 
 
 def dispatch(tool, a, ctx):
-    if tool not in READ | EDIT | EXPORT:
+    if tool not in ALL_TOOLS:
         raise Problem("Unknown tool", 404)
     if ctx.get("read_only") and tool not in READ:
         raise Problem("Read-only context", 403)
     if len(encoded(a)) > 64000:
         raise Problem("Arguments exceed size limit", 413)
     path, roots = locations(ctx)
+    data_dir = path.parent
+
+    if tool == "backend_install":
+        return _backends.install_backend(
+            a.get("backend"),
+            accept_license=a.get("accept_license"),
+            data_dir=data_dir,
+            force=a.get("force", False),
+            timeout_seconds=a.get("timeout_seconds"),
+        )
+    if tool == "backend_remove":
+        return _backends.remove_backend(
+            a.get("backend"),
+            data_dir=data_dir,
+        )
+
+    if tool == "render_execute":
+        with database(path, False) as db:
+            cid = a.get("composition_id")
+            row = db.execute("SELECT body FROM compositions WHERE id=?", (cid,)).fetchone() if db else None
+            if not row:
+                raise Problem("Composition not found", 404)
+            c = json.loads(row[0])
+        if "expected_revision" in a and (
+            type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]
+        ):
+            raise Problem("Revision conflict", 409, current_revision=c["revision"])
+        sha = hashlib.sha256(encoded(c)).hexdigest()
+        if "expected_sha256" in a and a["expected_sha256"] != sha:
+            raise Problem("Composition hash conflict", 409, current_sha256=sha)
+        checks = preflight(c, roots, data_dir)
+        if not checks["ready"]:
+            raise Problem("Composition failed preflight", 422, issues=checks["issues"])
+        return _backends.execute_render(
+            c,
+            backend=a.get("backend"),
+            data_dir=data_dir,
+            output_name=a.get("output_name", "out.mp4"),
+            tsx_source=a.get("tsx_source"),
+            run_check=a.get("run_check", False),
+            timeout_seconds=a.get("timeout_seconds"),
+        )
+
     with database(path, tool in EDIT) as db:
         if tool == "runtime_status":
             health = db.execute("PRAGMA quick_check(1)").fetchone()[0] if db else "uninitialized"
-            return dict(version="0.2.1", db_path=str(path), storage_root=str(path.parent),
-                        db_health=health, render_backends=engines(),
-                        external_renderers={k: dict(v, opt_in=True) for k, v in EXTERNAL.items()})
+            render_backends, detailed_external = _backends.discover_all_engines(data_dir)
+            shared_dir = _backends.resolve_shared_runtimes_dir(data_dir)
+            local_dir = _backends.resolve_local_runtimes_dir(data_dir)
+            return dict(
+                version=APP_VERSION,
+                db_path=str(path),
+                storage_root=str(data_dir),
+                shared_runtimes_dir=str(shared_dir),
+                local_runtimes_dir=str(local_dir),
+                db_health=health,
+                render_backends=render_backends,
+                external_renderers=detailed_external,
+                backends=detailed_external,
+            )
         if tool == "composition_list":
             offset = a.get("offset", 0)
             if type(offset) != int or offset < 0:
                 raise Problem("Invalid offset")
             rows = []
-            cursor = db.execute("SELECT body FROM compositions ORDER BY id LIMIT 41 OFFSET ?", (offset,)) if db else ()
+            cursor = (
+                db.execute("SELECT body FROM compositions ORDER BY id LIMIT 41 OFFSET ?", (offset,))
+                if db
+                else ()
+            )
             for (body,) in cursor:
                 c = json.loads(body)
-                rows.append({k:c[k] for k in ("composition_id", "name", "revision")})
+                rows.append({k: c[k] for k in ("composition_id", "name", "revision")})
                 if len(encoded(rows)) > 27000 or len(rows) > 40:
                     rows.pop()
-                    return dict(compositions=rows, templates=RECIPES, next_offset=offset+len(rows))
+                    return dict(compositions=rows, templates=RECIPES, next_offset=offset + len(rows))
             return dict(compositions=rows, templates=RECIPES)
         if tool in {"composition_create", "brag_from_repo"}:
             c = scan(a, roots) if tool == "brag_from_repo" else create(a, roots)
@@ -460,16 +639,18 @@ def dispatch(tool, a, ctx):
         if tool == "composition_get":
             return response(c)
         if tool == "preflight":
-            return {**preflight(c, roots), "revision": c["revision"]}
+            return {**preflight(c, roots, data_dir), "revision": c["revision"]}
         if tool == "shot_edit" and "expected_revision" not in a:
             raise Problem("expected_revision required")
-        if "expected_revision" in a and (type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]):
+        if "expected_revision" in a and (
+            type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]
+        ):
             raise Problem("Revision conflict", 409, current_revision=c["revision"])
         sha = hashlib.sha256(encoded(c)).hexdigest()
         if "expected_sha256" in a and a["expected_sha256"] != sha:
             raise Problem("Composition hash conflict", 409, current_sha256=sha)
         if tool in EXPORT:
-            return {**export(tool, c, a, roots, path.parent), "revision": c["revision"]}
+            return {**export(tool, c, a, roots, data_dir), "revision": c["revision"]}
         if tool == "shot_edit":
             edit_shot(c, a)
         elif tool == "beat_sync_attach":
@@ -477,7 +658,7 @@ def dispatch(tool, a, ctx):
         else:
             c["brand_kit"] = kit
         # Reject unsafe linked paths before committing edits.
-        preflight(c, roots)
+        preflight(c, roots, data_dir)
         c["revision"] += 1
         result = check_size(response(c))
         db.execute("UPDATE compositions SET body=? WHERE id=?", (encoded(c).decode(), cid))

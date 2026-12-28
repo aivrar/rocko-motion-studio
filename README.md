@@ -2,12 +2,12 @@
 
 ![Rocko Motion Studio Hero Banner](docs/assets/hero.png)
 
-> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.2.0`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 11 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
+> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.0`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 11 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
 
 [![CI](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.2.0, MIT)
+**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.0, MIT)
 
 Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics inside Agent Rocko's sandboxed Canvas. Humans and agents collaborate on the same composition — authoring kinetic typography, product launch reels, isometric system diagrams, math/graph explainers, lower-thirds, and beat-synced cuts — with live 60fps HTML5 Canvas playback, zero-CDN standalone HTML motion exports, deterministic render plans, and verified Video & Motion Editor (VME) timeline handoffs.
 
@@ -20,22 +20,18 @@ Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics i
 - **Beat-Sync Alignment (`beat_sync_attach`)**: Attach BPM and beat-grid timestamps from `Rocko DAW` or VME audio analysis so scene cuts lock cleanly to beats without jitter.
 - **Self-Contained HTML Motion Export (`export_html_motion`)**: Compiles a single-file, zero-CDN interactive HTML deliverable ready for browser playback or headless frame capture.
 - **Render Plans & VME Handoff (`render_plan`, `vme_handoff`)**: Generates deterministic FFmpeg / HyperFrames / ManimGX render plans off `C:` and verified VME-compatible timeline clip & overlay manifests for compositing with voiceover and music.
-- **Read-Only Engine Readiness (`preflight`, `runtime_status`)**: Probes optional local tools (`ffmpeg`, `playwright`, `hyperframes`, `openmotion`, `manimgx`, `effectcraft`) without downloading or installing anything.
+- **1-Click Optional External Renderers & Live Execution (`backend_install`, `backend_remove`, `render_execute`, `runtime_status`)**: Opt-in per-backend installation with explicit license acceptance, SHA-256 verification, and shared zero-duplication runtimes under `<apps_root>/_shared_runtimes/` (`raea` shared with Game Studio; `ashen_core` shared with 3D Studio) plus app-local `openmontage` and `bloodshot`.
 
-## Optional external renderers
+## Optional External Renderers (1-Click Opt-In Install & Live Execution)
 
-| backend | Upstream | License | Intended use |
-| --- | --- | --- | --- |
-| `ashen_core` | nkieswetter/ashen-engine | Apache-2.0 · Copyright 2026 Nick | Python 3.14 ModernGL offscreen 3D |
-| `raea` | shinyobjectz/raea | FSL-1.1-ALv2 | React/TypeScript and Rust/Bevy local GPU rendering |
-| `openmontage` | OpenMontageInc/OpenMontage | AGPL-3.0 | Agentic AI video production pipeline |
-| `bloodshot` | anomalyco/bloodshot | MIT | Code-first film studio |
+| Backend | Upstream | License | Install Location | Live Capabilities |
+| --- | --- | --- | --- | --- |
+| `raea` | [`shinyobjectz/raea`](https://github.com/shinyobjectz/raea) | FSL-1.1-ALv2 | Shared (`_shared_runtimes/raea`) | 1-click SHA-256 verified binary + SDK install, shared with Rocko Game Studio; live React/TSX + Rust/Bevy GPU MP4 rendering & `raea check` floor validation. |
+| `ashen_core` | [`nkieswetter/ashen-engine`](https://github.com/nkieswetter/ashen-engine) | Apache-2.0 (Copyright 2026 Nick; sample art CC-BY-4.0) | Shared (`_shared_runtimes/ashen_core`) | 1-click isolated Python venv + ModernGL offscreen 3D renderer, shared with Rocko 3D Studio; preserves upstream `LICENSE`/`NOTICE`; live 1080p MP4 rendering. |
+| `openmontage` | [`OpenMontageInc/OpenMontage`](https://github.com/OpenMontageInc/OpenMontage) | AGPL-3.0 | App-local (`data/runtime/openmontage`) | 1-click isolated Python venv install (`lib.pipeline_loader` verified); never bundled in Rocko Motion Studio. |
+| `bloodshot` | [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) | MIT | App-local (`data/runtime/bloodshot`) | 1-click SHA-256 verified release download & install. *Linux host note:* upstream `v0.1.1` Linux binary dynamically links FFmpeg 8 (`libswscale.so.9`), which Ubuntu 24.04 (FFmpeg 6 / `libswscale.so.7`) does not ship by default. |
 
-`runtime_status.render_backends` checks for each backend ID on PATH. A match indicates presence only. A source checkout can go undetected. Review `external_renderers` for upstream details. Motion Studio bundles no renderer code and never installs, contacts or runs these tools.
-
-Set `shot.recipe` to `3D Cinematic Shot (Ashen Core)` in `shot_edit`. Select the renderer separately with `render_plan({"composition_id":"<id>","backend":"ashen_core"})`. Omitting `backend` or selecting `hyperframes`, `ffmpeg` or `manimgx` keeps the combined legacy plan.
-
-Planning requires write access for the HTML source and JSON plan. Read the full JSON at `output_path` for large responses. Review `license_disclosure` before manually adapting the timeline and shot parameters to the user-installed renderer. The MP4 in `planned_output` is a target only.
+All external renderers are **100% opt-in** (zero code bundled in this repo), require literal `accept_license: true`, install strictly off `C:`, and can be cleanly removed via `backend_remove`. Use `render_execute` to render real MP4 video files directly into `data/renders/<job_id>/`.
 
 ## Architecture & Host Contract
 
@@ -50,7 +46,7 @@ Rocko Motion Studio follows the Agent Rocko Tier 2 isolated app contract:
   - Flat invoke result objects with `ok`, `revision`, and `composition` on success, and structured `error` with numeric `status` (e.g., `409` on revision conflict, `403` on read-only rejection) on failure.
 - **Canvas UI (`ui/`)**: Sandboxed iframe client (`index.html`, `styles.css`, `bridge.js`, `player.js`, `app.js`) using `rocko-app-bridge` v1 (`arguments` payload), zero `innerHTML`, zero `eval`/`new Function`, zero `fetch`, zero external CDNs, and `.filter(Boolean)` before `replaceChildren(...)`.
 
-## Tools Reference (12 Tools)
+## Tools Reference (15 Tools)
 
 | Tool | Mode | Purpose |
 | --- | --- | --- |
@@ -62,10 +58,13 @@ Rocko Motion Studio follows the Agent Rocko Tier 2 isolated app contract:
 | `brag_from_repo` | Write (read-only repo scan) | Scan an allowed local repository directory and generate a structured 30–60s launch-video draft. |
 | `beat_sync_attach` | Write | Attach BPM and beat-grid timestamps from `Rocko DAW` or VME audio analysis to align scene cuts. |
 | `export_html_motion` | Write | Export a self-contained, zero-CDN single-file interactive HTML motion deliverable into an allowed `output_dir`. |
-| `render_plan` | Write | Generate a deterministic FFmpeg / HyperFrames / ManimGX render job plan and VME import manifest off `C:`. |
+| `render_plan` | Write | Generate a deterministic FFmpeg / HyperFrames / ManimGX / external renderer job plan and VME import manifest off `C:`. |
 | `vme_handoff` | Write | Produce a verified VME-compatible timeline clip and overlay manifest for audio/video compositing. |
 | `preflight` | Read-only | Validate composition bounds, asset paths, frame timing, and optional external renderer availability. |
-| `runtime_status` | Read-only | Report app version, SQLite DB health, available render backends, and storage root off `C:`. |
+| `runtime_status` | Read-only | Report app version, SQLite DB health, shared & app-local external renderer readiness, and storage root off `C:`. |
+| `backend_install` | Write | Opt-in 1-click installer for `raea`, `ashen_core`, `openmontage`, or `bloodshot` (`accept_license: true` required). |
+| `backend_remove` | Write | Safely remove a managed optional external renderer runtime without touching system `PATH`. |
+| `render_execute` | Write | Run an installed external renderer (`raea`, `ashen_core`, `openmontage`, `bloodshot`) live to produce MP4/frame outputs inside `data/renders/`. |
 
 ## Typical Workflows
 

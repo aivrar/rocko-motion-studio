@@ -330,7 +330,7 @@
 
             <div class="form-row">
               <label for="brand-logo-path">Local Logo Path (allowed root)</label>
-              <input id="brand-logo-path" class="text-input" type="text" placeholder="/mnt/e/brand/logo.svg">
+              <input id="brand-logo-path" class="text-input" type="text" placeholder="brand/logo.svg">
             </div>
 
             <div class="form-actions">
@@ -384,10 +384,60 @@
         </div>
 
         <div id="tab-export" class="tab-pane" role="tabpanel">
+          <section class="render-engines-section" aria-label="Render Engines">
+            <div class="section-header">
+              <h3>Render Engines (1-Click Install &amp; Render)</h3>
+              <button id="btn-engines-refresh" class="btn btn-ghost btn-sm" type="button" title="Refresh installed engine status">Refresh</button>
+            </div>
+
+            <div class="license-notice-banner" role="note">
+              <strong>Upfront License Notice:</strong> External render engines are third-party projects under their own licenses (<code>FSL-1.1-ALv2</code>, <code>Apache-2.0 + CC-BY-4.0</code>, <code>MIT</code>, <code>AGPL-3.0</code>). Nothing is bundled or auto-downloaded; each install prompts for explicit per-engine license acceptance.
+            </div>
+
+            <div id="external-engine-cards" class="external-engine-cards"></div>
+
+            <div class="render-execute-box">
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="render-exec-backend">Live Render Engine</label>
+                  <select id="render-exec-backend" class="select-control">
+                    <option value="raea">Raea (React/TSX GPU)</option>
+                    <option value="ashen_core">Ashen Engine (ModernGL 3D)</option>
+                    <option value="bloodshot">Bloodshot (Film Runner)</option>
+                    <option value="openmontage">OpenMontage (AI Pipeline)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="render-exec-output">Output Filename</label>
+                  <input id="render-exec-output" class="text-input mono" type="text" value="out.mp4" placeholder="out.mp4">
+                </div>
+              </div>
+
+              <div id="raea-extra-controls" class="raea-extra-controls">
+                <label class="checkbox-row" for="render-exec-run-check">
+                  <input id="render-exec-run-check" type="checkbox">
+                  <span>Run <code>raea check</code> before rendering</span>
+                </label>
+                <div class="form-row">
+                  <label for="render-exec-tsx">Optional Custom TSX Source (overrides generated edit.tsx)</label>
+                  <textarea id="render-exec-tsx" class="textarea-input mono" rows="3" placeholder="Leave blank to compile current composition shots into edit.tsx"></textarea>
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button id="btn-render-execute" class="btn btn-primary btn-render-now" type="button">Render Video Now</button>
+              </div>
+
+              <div id="render-exec-result" class="render-exec-result hidden" aria-live="polite"></div>
+            </div>
+          </section>
+
+          <div class="divider"></div>
+
           <div class="inspector-form">
             <div class="form-row">
               <label for="export-output-dir">Output Directory (allowed root)</label>
-              <input id="export-output-dir" class="text-input mono" type="text" value="/mnt/e/rocko-motion-exports" placeholder="/mnt/e/rocko-motion-exports">
+              <input id="export-output-dir" class="text-input mono" type="text" value="exports" placeholder="exports">
             </div>
 
             <div class="form-row">
@@ -395,9 +445,11 @@
               <select id="render-backend-select" class="select-control">
                 <option value="ffmpeg">FFmpeg (1080p/4K MP4)</option>
                 <option value="hyperframes">HyperFrames Frame Capture</option>
-                <option value="openmotion">OpenMotion Pipeline</option>
                 <option value="manimgx">ManimGX Math Renderer</option>
-                <option value="effectcraft">EffectCraft Compositor</option>
+                <option value="raea">Raea (External Handoff Plan)</option>
+                <option value="ashen_core">Ashen Engine (External Handoff Plan)</option>
+                <option value="bloodshot">Bloodshot (External Handoff Plan)</option>
+                <option value="openmontage">OpenMontage (External Handoff Plan)</option>
               </select>
             </div>
 
@@ -414,8 +466,8 @@
           <div class="divider"></div>
 
           <div class="section-header">
-            <h3>Engine Readiness</h3>
-            <span class="section-hint">Read-only · Zero downloads</span>
+            <h3>Local Tool Readiness</h3>
+            <span class="section-hint">Read-only PATH probes</span>
           </div>
           <div id="engine-cards" class="engine-cards"></div>
 
@@ -425,7 +477,7 @@
             <h3>Pipeline Output / Receipt</h3>
             <button id="btn-clear-output" class="btn btn-ghost btn-sm" type="button">Clear</button>
           </div>
-          <pre id="pipeline-output" class="pipeline-output mono">Ready. Run Preflight, Export HTML Motion, Render Plan, or VME Handoff.</pre>
+          <pre id="pipeline-output" class="pipeline-output mono">Ready. Install an engine, Render Video Now, or run Preflight / Export / VME Handoff.</pre>
         </div>
       </aside>
     </main>
