@@ -1,6 +1,6 @@
 # Rocko Motion Studio — Agent Co-Driving Skill
 
-This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.2.0`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
+This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.2.1`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
 
 ## When to Use This Skill
 

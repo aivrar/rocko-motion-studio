@@ -420,7 +420,7 @@ def dispatch(tool, a, ctx):
     with database(path, tool in EDIT) as db:
         if tool == "runtime_status":
             health = db.execute("PRAGMA quick_check(1)").fetchone()[0] if db else "uninitialized"
-            return dict(version="0.2.0", db_path=str(path), storage_root=str(path.parent),
+            return dict(version="0.2.1", db_path=str(path), storage_root=str(path.parent),
                         db_health=health, render_backends=engines(),
                         external_renderers={k: dict(v, opt_in=True) for k, v in EXTERNAL.items()})
         if tool == "composition_list":
