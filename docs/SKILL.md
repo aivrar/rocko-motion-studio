@@ -1,6 +1,6 @@
 # Rocko Motion Studio — Agent Co-Driving Skill
 
-This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.3.0`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
+This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.3.3`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
 
 ## When to Use This Skill
 
@@ -55,7 +55,7 @@ Path(os.environ.get("ROCKO_SHARED_RUNTIMES_DIR") or (data_dir.parent.parent / "_
 ## Tool Quick Reference (15 Tools)
 
 ### Read-Only Tools
-- `runtime_status({})` — Returns app version (`0.3.0`), SQLite health (`data/motion_studio.sqlite3`), `storage_root`, `shared_runtimes_dir`, `local_runtimes_dir`, `render_backends` booleans, and detailed `external_renderers` / `backends` discovery across `SHARED_RUNTIMES`, app-local `data/runtime`, and validated `PATH`.
+- `runtime_status({})` — Returns app version (`0.3.3`), SQLite health (`data/motion_studio.sqlite3`), `storage_root`, `shared_runtimes_dir`, `local_runtimes_dir`, `render_backends` booleans, and detailed `external_renderers` / `backends` discovery across `SHARED_RUNTIMES`, app-local `data/runtime`, and validated `PATH`.
 - `composition_list({"offset": 0})` — Lists existing compositions and available shot recipe templates (including `3D Cinematic Shot (Ashen Core)`).
 - `composition_get({"composition_id": "<id>"})` — Returns the full `composition` object (shots, layers, keyframes, beat cues, brand kit), `revision`, and `sha256`.
 - `preflight({"composition_id": "<id>"})` — Validates timing, bounds, asset paths, and external renderer readiness without side effects.
@@ -75,7 +75,7 @@ Path(os.environ.get("ROCKO_SHARED_RUNTIMES_DIR") or (data_dir.parent.parent / "_
 ### External Engine Lifecycle & Live Rendering Tools (v0.3.0)
 - `backend_install({"backend": "raea" | "ashen_core" | "bloodshot" | "openmontage", "accept_license": true, "force": false, "timeout_seconds": 300})` — Installs and smoke-checks an external render engine into shared or app-local storage after explicit literal `accept_license: true`. Reuses an existing verified install unless `force: true`.
 - `backend_remove({"backend": "raea" | "ashen_core" | "bloodshot" | "openmontage"})` — Removes a verified managed installation and reports shared-runtime impact (`affected_apps`, `shared_impact_warning`). Refuses to remove PATH or unverified directories.
-- `render_execute({"composition_id": "<id>", "backend": "raea" | "ashen_core" | "bloodshot" | "openmontage", "output_name": "out.mp4", "tsx_source": "...", "run_check": false, "timeout_seconds": 180})` — Executes a bounded render job inside `data/renders/<job_id>/` and returns verified output path, size, SHA-256, measured or estimated duration, and bounded stdout/stderr logs.
+- `render_execute({"composition_id": "<id>", "backend": "raea" | "ashen_core" | "bloodshot" | "openmontage", "output_name": "out.mp4", "tsx_source": "...", "run_check": false, "quality": "draft" | "high" | "master", "expected_revision": <int>, "expected_sha256": "<hex>", "timeout_seconds": 180})` — Executes a bounded render job inside `data/renders/<job_id>/` and returns verified output path, size, SHA-256, measured or estimated duration, optional `check_result` and `floor_diagnostics`, and bounded stdout/stderr logs.
 
 ## Co-Drive Playbooks
 

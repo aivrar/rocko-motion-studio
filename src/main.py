@@ -83,8 +83,20 @@ def locations(ctx):
 
 
 def contained(value, roots, base):
-    safe(value)
-    p = safe(base / value)
+    if isinstance(value, bool) or not isinstance(value, (str, os.PathLike)):
+        raise Problem("Unsafe path", 400)
+    raw = os.fspath(value)
+    if not isinstance(raw, str) or not raw or any(c in raw for c in ("\\", ":", "\x00")):
+        raise Problem("Unsafe path", 400)
+    if any(seg == ".." for seg in raw.split("/")):
+        raise Problem("Path traversal is restricted", 400)
+    raw_p = Path(raw)
+    if _backends._is_windows_c_mount(raw_p.parts):
+        raise Problem("C: drive paths are restricted", 400)
+    if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in raw_p.parts):
+        raise Problem("Restricted path", 400)
+    candidate = raw_p if raw_p.is_absolute() else (Path(base) / raw_p)
+    p = safe(candidate)
     if not any(p.is_relative_to(root) for root in roots):
         raise Problem("Path outside permitted roots", 403)
     return p
@@ -97,15 +109,26 @@ def database(path, write):
         return
     if write:
         path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path.as_uri() + ("?mode=rwc" if write else "?mode=ro"), uri=True)
+    db = sqlite3.connect(
+        path.as_uri() + ("?mode=rwc" if write else "?mode=ro"),
+        uri=True,
+        timeout=30.0,
+    )
     try:
+        db.execute("PRAGMA busy_timeout=30000")
         if write:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS compositions(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS brands(name TEXT PRIMARY KEY, body TEXT NOT NULL)")
         yield db
         if write:
             db.commit()
+    except Exception:
+        if write and db.in_transaction:
+            db.rollback()
+        raise
     finally:
         db.close()
 
@@ -190,7 +213,12 @@ def scan(a, roots):
             with p.open("rb") as stream:
                 excerpt = stream.read(65536).decode("utf-8", "replace")
             if name.endswith(".json"):
-                title = json.loads(excerpt).get("name", title)
+                try:
+                    parsed = json.loads(excerpt)
+                except (ValueError, TypeError):
+                    parsed = None
+                if isinstance(parsed, dict) and isinstance(parsed.get("name"), str) and parsed["name"].strip():
+                    title = parsed["name"]
             else:
                 headings = [
                     line.strip("# ")[:160]
@@ -273,11 +301,24 @@ def edit_shot(c, a):
     if op not in ("add", "update"):
         raise Problem("Unknown shot operation")
     shot = {**(old or {}), **patch, "shot_id": sid}
-    start = shot.get("start_frame", round(number(shot.get("start_seconds", 0), 0, 3600) * c["fps"]))
-    duration = shot.get(
-        "duration_frames",
-        round(number(shot.get("duration_seconds", min(3, c["duration_seconds"])), 0, 3600) * c["fps"]),
-    )
+    if "start_frame" in patch:
+        start = patch["start_frame"]
+    elif "start_seconds" in patch:
+        start = round(number(patch["start_seconds"], 0, 3600) * c["fps"])
+    elif old is not None and "start_frame" in old:
+        start = old["start_frame"]
+    else:
+        start = 0
+    if "duration_frames" in patch:
+        duration = patch["duration_frames"]
+    elif "duration_seconds" in patch:
+        duration = round(number(patch["duration_seconds"], 0, 3600) * c["fps"])
+    elif "duration" in patch:
+        duration = round(number(patch["duration"], 0, 3600) * c["fps"])
+    elif old is not None and "duration_frames" in old:
+        duration = old["duration_frames"]
+    else:
+        duration = round(number(min(3, c["duration_seconds"]), 0, 3600) * c["fps"])
     if (
         type(start) != int
         or type(duration) != int
@@ -287,6 +328,10 @@ def edit_shot(c, a):
     ):
         raise Problem("Shot exceeds composition bounds")
     shot.update(start_frame=start, duration_frames=duration)
+    if "duration" in shot:
+        shot["duration"] = duration / c["fps"]
+    if "duration_seconds" in shot:
+        shot["duration_seconds"] = duration / c["fps"]
     if "nodes" in shot and isinstance(shot["nodes"], list):
         shot["nodes"] = [({"label": x} if isinstance(x, str) else x) for x in shot["nodes"]]
     for field in ("layers", "keyframes", "nodes"):
@@ -333,7 +378,7 @@ def preflight(c, roots, data_dir=None):
                 inspect(item)
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if k.endswith("_path") and v:
+                if (k.endswith("_path") or k == "src") and v:
                     if not contained(v, roots, roots[0]).is_file():
                         issues.append(f"Missing asset: {str(v)[:200]}")
                 else:
@@ -360,14 +405,24 @@ const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
 const slider=document.querySelector('input'),button=document.querySelector('button');
 canvas.width=c.width;canvas.height=c.height;slider.max=c.duration_frames-1;
 let playing=false,origin=0,frame=0;
-function animate(base,keys,age){
+function animate(base,keys,age,dur){
  const state={...base};
+ const norm=(keys||[]).map(k=>{
+  if(k&&typeof k.property==='string'&&Number.isFinite(k.value)){
+   const prop=k.property==='cameraZoom'?'zoom':k.property;
+   const pct=Number.isFinite(k.time_pct)?k.time_pct:(Number.isFinite(k.t)?k.t:0);
+   const f=Number.isFinite(k.frame)?k.frame:Math.round((pct/100)*Math.max(1,(dur||c.duration_frames)-1));
+   return {frame:f,[prop]:k.value,easing:k.easing};
+  }
+  return k;
+ });
  for(const prop of ['x','y','opacity','zoom']){
-  const points=(keys||[]).filter(k=>Number.isFinite(k[prop])).sort((a,b)=>a.frame-b.frame);
+  const points=norm.filter(k=>k&&Number.isFinite(k[prop])&&Number.isFinite(k.frame)).sort((a,b)=>a.frame-b.frame);
   if(!points.length)continue;
   const right=points.find(k=>k.frame>=age)||points[points.length-1];
   const left=points.filter(k=>k.frame<=age).pop()||right;
-  let t=left===right?0:(age-left.frame)/(right.frame-left.frame);
+  const span=right.frame-left.frame;
+  let t=span<=0?0:(age-left.frame)/span;
   if(right.easing==='ease-in-out')t=t*t*(3-2*t);
   state[prop]=left[prop]+(right[prop]-left[prop])*t;
  }
@@ -378,15 +433,15 @@ function renderFrame(n){
  const w=c.width,h=c.height,palette=c.brand_kit.colors||[];
  ctx.fillStyle=palette[0]||'#111827';ctx.fillRect(0,0,w,h);
  const shots=c.shots.filter(s=>s.start_frame<=frame && frame<s.start_frame+s.duration_frames);
- for(const s of shots.length?shots:(c.shots.length?[]:[{title:c.name,start_frame:0}])){
+ for(const s of shots.length?shots:(c.shots.length?[]:[{title:c.name,start_frame:0,duration_frames:c.duration_frames}])){
   const age=frame-s.start_frame,t=Math.min(1,(age+1)/(c.fps*.4));
   ctx.save();ctx.globalAlpha=t;ctx.translate(0,(1-t)*h*.04);
-  const camera=animate({zoom:s.camera_zoom||1},s.keyframes,age);
+  const camera=animate({zoom:s.camera_zoom||1},s.keyframes,age,s.duration_frames);
   ctx.translate(w/2,h/2);ctx.scale(camera.zoom,camera.zoom);ctx.translate(-w/2,-h/2);
   const layers=[...(s.layers||[]),...(s.nodes||[]).map(n=>({...n,type:'node'}))];
   if(!layers.length)layers.push({text:s.title||c.name});
   layers.forEach((l,i)=>{
-   l=animate(l,l.keyframes,age);ctx.globalAlpha=t*(l.opacity??1);
+   l=animate(l,l.keyframes,age,s.duration_frames);ctx.globalAlpha=t*(l.opacity??1);
    ctx.fillStyle=l.color||palette[1]||'#f9fafb';
    const x=(l.x??.08)*w,y=(l.y??(.42+i*.1))*h;
    if(l.type==='rect'||l.type==='node'){ctx.fillRect(x,y,w*.12,h*.1);}
@@ -629,7 +684,7 @@ def dispatch(tool, a, ctx):
             db.execute("INSERT INTO compositions VALUES (?,?)", (c["composition_id"], encoded(c).decode()))
             return response(c)
         if tool == "brand_kit_save":
-            kit = brand(a["brand_kit"], roots)
+            kit = brand(a.get("brand_kit"), roots)
             name = label(a.get("name") or kit.get("name") or "Default")
             db.execute("INSERT OR REPLACE INTO brands VALUES (?,?)", (name, encoded(kit).decode()))
             if not a.get("composition_id"):

@@ -9,7 +9,10 @@ Supports four opt-in external engines without bundling upstream code:
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows host fallback
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import hmac
 import io
@@ -31,7 +34,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 RECEIPT_FILENAME = "install.json"
 RECEIPT_SCHEMA_VERSION = 1
 
@@ -294,11 +297,22 @@ def engine_lock(locks_dir: Path, backend: str):
     lock_path = validate_safe_path(safe_locks / f"{backend}.lock")
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            yield lock_path
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield lock_path
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        else:  # pragma: no cover - Windows host fallback
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            try:
+                yield lock_path
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         os.close(fd)
 
@@ -720,12 +734,106 @@ def _sanitize_archive_member_name(name: str) -> tuple[str, ...]:
     return parts
 
 
+def _assert_no_symlink_ancestors(safe_dest: Path, target_path: Path) -> None:
+    """Reject any path whose intermediate directory component inside safe_dest is a symlink."""
+    try:
+        rel_parts = target_path.relative_to(safe_dest).parts[:-1]
+    except ValueError as exc:
+        raise Problem(
+            f"Archive entry escapes destination: {target_path.name!r}",
+            422,
+            code="unsafe_archive_entry",
+        ) from exc
+    cur = safe_dest
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise Problem(
+                f"Archive entry traverses symbolic link parent: {part!r}",
+                422,
+                code="unsafe_archive_entry",
+            )
+
+
+def _resolve_symlink_hops_within(safe_dest_real: Path, link_path: Path, *, max_hops: int = 40) -> Path:
+    """Resolve a symlink chain hop-by-hop and reject any hop or target that escapes safe_dest_real."""
+    current = link_path
+    hops = 0
+    while True:
+        try:
+            rel_parts = current.relative_to(safe_dest_real).parts
+        except ValueError as exc:
+            raise Problem(
+                f"Archive symlink escapes destination: {link_path.name!r}",
+                422,
+                code="unsafe_archive_entry",
+            ) from exc
+        walk = safe_dest_real
+        restarted = False
+        for idx, part in enumerate(rel_parts):
+            walk = walk / part
+            if walk.is_symlink():
+                hops += 1
+                if hops > max_hops:
+                    raise Problem(
+                        f"Archive symlink loop detected: {link_path.name!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
+                raw_target = os.readlink(walk)
+                if not raw_target or raw_target.startswith("/") or "\\" in raw_target or ":" in raw_target or "\x00" in raw_target:
+                    raise Problem(
+                        f"Archive symlink target escapes destination: {link_path.name!r} -> {raw_target!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
+                norm_hop = Path(os.path.normpath(str(walk.parent / raw_target)))
+                if not norm_hop.is_relative_to(safe_dest_real):
+                    raise Problem(
+                        f"Archive symlink escapes destination after hop resolution: {link_path.name!r} -> {raw_target!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
+                remaining = rel_parts[idx + 1 :]
+                if remaining:
+                    current = Path(os.path.normpath(str(norm_hop.joinpath(*remaining))))
+                else:
+                    current = norm_hop
+                if not current.is_relative_to(safe_dest_real):
+                    raise Problem(
+                        f"Archive symlink escapes destination after hop resolution: {link_path.name!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
+                restarted = True
+                break
+        if not restarted:
+            break
+    try:
+        resolved = link_path.resolve(strict=False)
+    except RuntimeError as exc:
+        raise Problem(
+            f"Archive symlink loop detected: {link_path.name!r}",
+            422,
+            code="unsafe_archive_entry",
+        ) from exc
+    if not resolved.is_relative_to(safe_dest_real):
+        raise Problem(
+            f"Archive symlink escapes destination: {link_path.name!r}",
+            422,
+            code="unsafe_archive_entry",
+        )
+    return resolved
+
+
 def safe_extract_tar_gz(archive_bytes: bytes, dest_dir: Path, *, allow_internal_symlinks: bool = False) -> list[Path]:
     """Safely extract a .tar.gz archive, rejecting devices, hardlinks, traversal, escaping symlinks, and oversized payloads."""
     safe_dest = validate_safe_path(dest_dir)
     safe_dest.mkdir(parents=True, exist_ok=True)
+    safe_dest_real = safe_dest.resolve(strict=True)
     extracted_files: list[Path] = []
     pending_symlinks: list[tuple[Path, str]] = []
+    created_symlinks: list[Path] = []
     total_bytes = 0
 
     try:
@@ -757,9 +865,9 @@ def safe_extract_tar_gz(archive_bytes: bytes, dest_dir: Path, *, allow_internal_
                             422,
                             code="unsafe_archive_entry",
                         )
-                    link_path = safe_dest.joinpath(*parts).absolute()
+                    link_path = safe_dest_real.joinpath(*parts)
                     resolved_target = Path(os.path.normpath(str(link_path.parent / link_target)))
-                    if not link_path.is_relative_to(safe_dest) or not resolved_target.is_relative_to(safe_dest):
+                    if not link_path.is_relative_to(safe_dest_real) or not resolved_target.is_relative_to(safe_dest_real):
                         raise Problem(
                             f"Archive symlink escapes destination: {member.name!r} -> {link_target!r}",
                             422,
@@ -776,14 +884,15 @@ def safe_extract_tar_gz(archive_bytes: bytes, dest_dir: Path, *, allow_internal_
                 parts = _sanitize_archive_member_name(member.name)
                 if not parts:
                     continue
-                target = safe_dest.joinpath(*parts)
+                target = safe_dest_real.joinpath(*parts)
                 safe_target = target.absolute()
-                if not safe_target.is_relative_to(safe_dest) or _is_windows_c_mount(safe_target.parts):
+                if not safe_target.is_relative_to(safe_dest_real) or _is_windows_c_mount(safe_target.parts):
                     raise Problem(
                         f"Archive entry escapes destination: {member.name!r}",
                         422,
                         code="unsafe_archive_entry",
                     )
+                _assert_no_symlink_ancestors(safe_dest_real, safe_target)
                 if safe_target.is_symlink():
                     raise Problem(
                         f"Archive target is a symbolic link: {member.name!r}",
@@ -814,13 +923,50 @@ def safe_extract_tar_gz(archive_bytes: bytes, dest_dir: Path, *, allow_internal_
                 os.chmod(safe_target, mode)
                 extracted_files.append(safe_target)
             for link_path, link_target in pending_symlinks:
+                _assert_no_symlink_ancestors(safe_dest_real, link_path)
                 link_path.parent.mkdir(parents=True, exist_ok=True)
+                real_parent = link_path.parent.resolve(strict=True)
+                if not real_parent.is_relative_to(safe_dest_real):
+                    raise Problem(
+                        f"Archive symlink parent escapes destination: {link_path.name!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
+                norm_target = Path(os.path.normpath(str(real_parent / link_target)))
+                if not norm_target.is_relative_to(safe_dest_real):
+                    raise Problem(
+                        f"Archive symlink escapes destination: {link_path.name!r} -> {link_target!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
+                if link_path.is_dir() and not link_path.is_symlink():
+                    raise Problem(
+                        f"Archive symlink collides with existing directory: {link_path.name!r}",
+                        422,
+                        code="unsafe_archive_entry",
+                    )
                 if link_path.exists() or link_path.is_symlink():
                     link_path.unlink()
                 os.symlink(link_target, link_path)
+                created_symlinks.append(link_path)
+            for link_path, _link_target in pending_symlinks:
+                _assert_no_symlink_ancestors(safe_dest_real, link_path)
+                _resolve_symlink_hops_within(safe_dest_real, link_path)
     except Problem:
+        for created in reversed(created_symlinks):
+            try:
+                if created.is_symlink():
+                    created.unlink()
+            except OSError:
+                pass
         raise
     except (tarfile.TarError, EOFError, OSError) as exc:
+        for created in reversed(created_symlinks):
+            try:
+                if created.is_symlink():
+                    created.unlink()
+            except OSError:
+                pass
         raise Problem(f"Invalid tar.gz archive: {exc}", 422, code="invalid_archive")
 
     return extracted_files
@@ -1216,11 +1362,31 @@ def _install_release_binary(
             shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+def _scoped_install_env(tmp_dir: Path) -> dict[str, str]:
+    """Build a subprocess environment with pip/temp/cache paths strictly under app portable storage off C:."""
+    safe_tmp = validate_safe_path(tmp_dir)
+    pip_cache = validate_safe_path(safe_tmp / "pip_cache")
+    xdg_cache = validate_safe_path(safe_tmp / "xdg_cache")
+    for folder in (safe_tmp, pip_cache, xdg_cache):
+        folder.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["TMPDIR"] = str(safe_tmp)
+    env["TEMP"] = str(safe_tmp)
+    env["TMP"] = str(safe_tmp)
+    env["PIP_CACHE_DIR"] = str(pip_cache)
+    env["XDG_CACHE_HOME"] = str(xdg_cache)
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _install_git_venv(
     backend: str,
     meta: dict[str, Any],
     install_root: Path,
     timeout: int,
+    *,
+    data_dir: Path | None = None,
 ) -> dict[str, Any]:
     git_ok, git_path, git_reason = safe_which("git")
     if not git_ok or git_path is None:
@@ -1232,12 +1398,16 @@ def _install_git_venv(
     host_python = _resolve_host_python_for_venv()
     install_root.parent.mkdir(parents=True, exist_ok=True)
     staging_repo = validate_safe_path(install_root.parent / f"{backend}_clone_{uuid.uuid4().hex[:8]}")
+    tmp_base = validate_safe_path((data_dir if data_dir is not None else install_root.parent) / "_tmp")
+    pip_tmp = validate_safe_path(tmp_base / f"{backend}_{uuid.uuid4().hex[:8]}")
+    pip_env = _scoped_install_env(pip_tmp)
     backup_dir: Path | None = None
 
     try:
         clone_res = run_bounded(
-            [str(git_path), "clone", "--depth", "1", meta["git_url"], str(staging_repo)],
+            [str(git_path), "clone", "-c", "core.symlinks=false", "--depth", "1", meta["git_url"], str(staging_repo)],
             cwd=install_root.parent,
+            env=pip_env,
             timeout=timeout,
         )
         if clone_res["returncode"] != 0:
@@ -1277,6 +1447,7 @@ def _install_git_venv(
             venv_res = run_bounded(
                 [host_python, "-m", "venv", "--copies", str(venv_dir)],
                 cwd=install_root,
+                env=pip_env,
                 timeout=min(120, timeout),
             )
             if venv_res["returncode"] != 0:
@@ -1302,8 +1473,9 @@ def _install_git_venv(
                     pip_deps.append("glcontext")
                 if pip_deps:
                     dep_res = run_bounded(
-                        [str(venv_python), "-m", "pip", "install", "--no-input", *pip_deps],
+                        [str(venv_python), "-m", "pip", "install", "--no-input", "--no-cache-dir", *pip_deps],
                         cwd=install_root,
+                        env=pip_env,
                         timeout=timeout,
                     )
                     if dep_res["returncode"] != 0:
@@ -1401,8 +1573,9 @@ def _install_git_venv(
                     )
                 if has_req:
                     req_res = run_bounded(
-                        [str(venv_python), "-m", "pip", "install", "--no-input", "-r", str(final_repo / "requirements.txt")],
+                        [str(venv_python), "-m", "pip", "install", "--no-input", "--no-cache-dir", "-r", str(final_repo / "requirements.txt")],
                         cwd=install_root,
+                        env=pip_env,
                         timeout=timeout,
                     )
                     if req_res["returncode"] != 0:
@@ -1415,8 +1588,9 @@ def _install_git_venv(
                         )
                 if has_pkg:
                     pkg_res = run_bounded(
-                        [str(venv_python), "-m", "pip", "install", "--no-input", str(final_repo)],
+                        [str(venv_python), "-m", "pip", "install", "--no-input", "--no-cache-dir", str(final_repo)],
                         cwd=install_root,
+                        env=pip_env,
                         timeout=timeout,
                     )
                     if pkg_res["returncode"] != 0:
@@ -1531,6 +1705,8 @@ def _install_git_venv(
     finally:
         if staging_repo.exists():
             shutil.rmtree(staging_repo, ignore_errors=True)
+        if pip_tmp.exists():
+            shutil.rmtree(pip_tmp, ignore_errors=True)
 
 
 def install_backend(
@@ -1571,7 +1747,7 @@ def install_backend(
     with engine_lock(locks_dir, backend):
         existing = _read_verified_receipt(install_root, backend)
         if existing is not None and not force:
-            return {
+            out: dict[str, Any] = {
                 "backend": backend,
                 "installed": True,
                 "already_installed": True,
@@ -1581,11 +1757,7 @@ def install_backend(
                 "shared_runtime": meta["shared"],
                 "shared_apps": list(meta["shared_apps"]),
                 "install_root": str(install_root),
-                "installed_path": existing.get("entrypoint_path") or existing.get("binary_path") or existing.get("venv_python"),
                 "receipt_path": str(install_root / RECEIPT_FILENAME),
-                "version": existing.get("version") or existing.get("release_tag"),
-                "release_tag": existing.get("release_tag"),
-                "sha256": existing.get("asset_sha256"),
                 "upstream_repo": meta["repo"],
                 "upstream_url": meta["upstream_url"],
                 "license": meta["license"],
@@ -1596,13 +1768,24 @@ def install_backend(
                 "smoke_check": existing.get("smoke_check", {"passed": True}),
                 "receipt": existing,
             }
+            installed_path = existing.get("entrypoint_path") or existing.get("binary_path") or existing.get("venv_python")
+            if isinstance(installed_path, str) and installed_path:
+                out["installed_path"] = installed_path
+            version_val = existing.get("version") or existing.get("release_tag")
+            if isinstance(version_val, str) and version_val:
+                out["version"] = version_val
+            if isinstance(existing.get("release_tag"), str) and existing["release_tag"]:
+                out["release_tag"] = existing["release_tag"]
+            if isinstance(existing.get("asset_sha256"), str) and existing["asset_sha256"]:
+                out["sha256"] = existing["asset_sha256"]
+            return out
 
         if meta["install_kind"] == "github_release_tar_gz":
             receipt = _install_release_binary(backend, meta, install_root, timeout)
         else:
-            receipt = _install_git_venv(backend, meta, install_root, timeout)
+            receipt = _install_git_venv(backend, meta, install_root, timeout, data_dir=data_dir)
 
-        return {
+        out = {
             "backend": backend,
             "installed": True,
             "already_installed": False,
@@ -1612,11 +1795,7 @@ def install_backend(
             "shared_runtime": meta["shared"],
             "shared_apps": list(meta["shared_apps"]),
             "install_root": str(install_root),
-            "installed_path": receipt.get("entrypoint_path") or receipt.get("binary_path") or receipt.get("venv_python"),
             "receipt_path": str(install_root / RECEIPT_FILENAME),
-            "version": receipt.get("version") or receipt.get("release_tag"),
-            "release_tag": receipt.get("release_tag"),
-            "sha256": receipt.get("asset_sha256"),
             "upstream_repo": meta["repo"],
             "upstream_url": meta["upstream_url"],
             "license": meta["license"],
@@ -1627,6 +1806,17 @@ def install_backend(
             "smoke_check": receipt.get("smoke_check", {"passed": True}),
             "receipt": receipt,
         }
+        installed_path = receipt.get("entrypoint_path") or receipt.get("binary_path") or receipt.get("venv_python")
+        if isinstance(installed_path, str) and installed_path:
+            out["installed_path"] = installed_path
+        version_val = receipt.get("version") or receipt.get("release_tag")
+        if isinstance(version_val, str) and version_val:
+            out["version"] = version_val
+        if isinstance(receipt.get("release_tag"), str) and receipt["release_tag"]:
+            out["release_tag"] = receipt["release_tag"]
+        if isinstance(receipt.get("asset_sha256"), str) and receipt["asset_sha256"]:
+            out["sha256"] = receipt["asset_sha256"]
+        return out
 
 
 def remove_backend(backend: str, *, data_dir: Path) -> dict[str, Any]:
@@ -2403,7 +2593,7 @@ def execute_render(
             "mp4_encoded": True,
             "project_files": project_files,
             "command": run_res["command"],
-            "check_result": check_result,
+            **({"check_result": check_result} if check_result is not None else {}),
             "stdout": run_res["stdout"],
             "stderr": run_res["stderr"],
             "logs_truncated": run_res["logs_truncated"],

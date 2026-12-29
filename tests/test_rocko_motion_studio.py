@@ -276,7 +276,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.3.2")
+        self.assertEqual(manifest.get("version"), "0.3.3")
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -319,7 +319,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         def check_schema(node, *, allow_open: bool, depth: int = 0):
             if isinstance(node, dict):
                 if node.get("type") == "object":
-                    if allow_open and depth > 0:
+                    if allow_open:
                         self.assertIsInstance(node.get("additionalProperties"), bool)
                     else:
                         self.assertIs(node.get("additionalProperties"), False)
@@ -469,12 +469,7 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         cls.main_mod = _load_main_module()
 
     def setUp(self) -> None:
-        try:
-            self._tmp = tempfile.TemporaryDirectory(
-                dir=APP_ROOT, prefix="tmp_test_motion_"
-            )
-        except OSError:
-            self._tmp = tempfile.TemporaryDirectory(prefix="tmp_test_motion_")
+        self._tmp = tempfile.TemporaryDirectory(prefix="tmp_test_motion_")
         self.sandbox_dir = Path(self._tmp.name)
         self.data_dir = self.sandbox_dir / "data"
         self.workspace_dir = self.sandbox_dir / "workspace"
@@ -809,7 +804,7 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         self.assertCountEqual(schema["enum"], [*legacy, *expected])
         with patch.object(self.main_mod.shutil, "which", side_effect=lambda key: key == "raea"):
             status = self._invoke("runtime_status", read_only=True)
-        self.assertEqual(status["version"], "0.3.2")
+        self.assertEqual(status["version"], "0.3.3")
         recipe = "3D Cinematic Shot (Ashen Core)"
         self.assertEqual(self._invoke("composition_list")["templates"], [
             "Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
@@ -1972,9 +1967,6 @@ class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
             self.assertEqual(no_mp4["floor_diagnostics"]["findings"][0]["source"], "floor.frozen")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
 class TestUiShotEditCompatibility(unittest.TestCase):
     def test_ui_recipe_shot_edit_camera_and_string_nodes(self):
         spec = importlib.util.spec_from_file_location("rms_main_ui_compat", str(MAIN_PATH))
@@ -2016,4 +2008,258 @@ class TestUiShotEditCompatibility(unittest.TestCase):
             self.assertTrue(res.get("ok"), res)
             shots = (res.get("composition") or res).get("shots") or []
             self.assertEqual(shots[-1]["nodes"][0]["label"], "60fps Canvas")
+            self.assertEqual(shots[-1]["duration_frames"], 240)
+            # Updating duration in seconds updates duration_frames instead of keeping stale value
+            rev2 = res["revision"]
+            upd = mod.invoke("shot_edit", {
+                "composition_id": cid,
+                "operation": "update",
+                "expected_revision": rev2,
+                "shot_id": "shot_ui_1",
+                "shot": {"duration": 5.5},
+            }, ctx)
+            self.assertTrue(upd.get("ok"), upd)
+            self.assertEqual(upd["composition"]["shots"][-1]["duration_frames"], 330)
+
+
+class TestAuditFixesV033(unittest.TestCase):
+    """Regression tests for v0.3.3 security, contract, and storage fixes (RMS-01..07, RMS-14)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.main_mod = _load_main_module()
+        cls.backends_mod = cls.main_mod._backends
+
+    def _build_tar_gz(self, entries: list[tuple[str, str, bytes | str]]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for kind, name, payload in entries:
+                info = tarfile.TarInfo(name=name)
+                if kind == "file":
+                    raw = payload if isinstance(payload, bytes) else payload.encode("utf-8")
+                    info.type = tarfile.REGTYPE
+                    info.size = len(raw)
+                    tf.addfile(info, io.BytesIO(raw))
+                elif kind == "dir":
+                    info.type = tarfile.DIRTYPE
+                    tf.addfile(info)
+                elif kind == "symlink":
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = str(payload)
+                    tf.addfile(info)
+        return buf.getvalue()
+
+    def test_rms01_chained_symlink_tar_slip_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rms01_tar_") as td:
+            dest1 = Path(td) / "out1"
+            # Attack 1: parent symlink chain a/b/c -> ../.. + a/b/c/escape -> ../../etc/passwd
+            evil1 = self._build_tar_gz([
+                ("symlink", "a/b/c", "../.."),
+                ("symlink", "a/b/c/escape", "../../etc/passwd"),
+            ])
+            with self.assertRaises(self.backends_mod.Problem) as ctx1:
+                self.backends_mod.safe_extract_tar_gz(evil1, dest1, allow_internal_symlinks=True)
+            self.assertEqual(ctx1.exception.details.get("code"), "unsafe_archive_entry")
+            self.assertFalse((dest1 / "escape").is_symlink())
+
+            # Attack 2: target traversal through sibling symlink without symlink parent
+            dest2 = Path(td) / "out2"
+            evil2 = self._build_tar_gz([
+                ("symlink", "a/b/c", "../.."),
+                ("symlink", "a/b/x", "c/../../etc/passwd"),
+            ])
+            with self.assertRaises(self.backends_mod.Problem) as ctx2:
+                self.backends_mod.safe_extract_tar_gz(evil2, dest2, allow_internal_symlinks=True)
+            self.assertEqual(ctx2.exception.details.get("code"), "unsafe_archive_entry")
+            self.assertFalse((dest2 / "a" / "b" / "x").is_symlink())
+
+            # Attack 3: reverse order directory collision
+            dest3 = Path(td) / "out3"
+            evil3 = self._build_tar_gz([
+                ("symlink", "a/b/c/leaf", ".."),
+                ("symlink", "a/b/c", "../.."),
+            ])
+            with self.assertRaises(self.backends_mod.Problem) as ctx3:
+                self.backends_mod.safe_extract_tar_gz(evil3, dest3, allow_internal_symlinks=True)
+            self.assertEqual(ctx3.exception.details.get("code"), "unsafe_archive_entry")
+
+            # Valid internal symlink (e.g. shared library soname) still succeeds
+            dest4 = Path(td) / "out4"
+            good = self._build_tar_gz([
+                ("file", "lib/libfoo.so.1.0", b"ELF"),
+                ("symlink", "lib/libfoo.so.1", "libfoo.so.1.0"),
+                ("symlink", "lib/libfoo.so", "libfoo.so.1"),
+            ])
+            extracted = self.backends_mod.safe_extract_tar_gz(good, dest4, allow_internal_symlinks=True)
+            self.assertEqual(len(extracted), 1)
+            self.assertTrue((dest4 / "lib" / "libfoo.so").is_symlink())
+            self.assertEqual((dest4 / "lib" / "libfoo.so").resolve(), (dest4 / "lib" / "libfoo.so.1.0").resolve())
+
+    def test_rms02_network_permission_declared(self) -> None:
+        manifest = _load_manifest()
+        self.assertIn("network", manifest["permissions"])
+        install_tool = next(t for t in manifest["tools"] if t["name"] == "backend_install")
+        self.assertIn("network", install_tool["permissions"])
+
+    def test_rms03_04_05_ui_payloads_brand_kit_beats_and_output_contract(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rms03_ui_") as td:
+            root = Path(td)
+            data_dir = root / "data"
+            ws_dir = root / "workspace"
+            repo_dir = ws_dir / "demo_repo"
+            repo_dir.mkdir(parents=True, exist_ok=True)
+            (repo_dir / "README.md").write_text("# Demo App\n## Fast\n", encoding="utf-8")
+            # Malformed rocko-app.json should not crash brag_from_repo (RMS-10)
+            (repo_dir / "rocko-app.json").write_text("{truncated json", encoding="utf-8")
+            ctx = {
+                "state_root": str(root),
+                "data_dir": str(data_dir),
+                "workspace_root": str(ws_dir),
+                "allowed_roots": [str(root), str(data_dir), str(ws_dir)],
+                "read_only": False,
+            }
+            # Missing brand_kit returns clean 400 (not KeyError)
+            bad_bk = self.main_mod.invoke("brand_kit_save", {"name": "Oops"}, ctx)
+            self.assertIs(bad_bk["ok"], False)
+            self.assertEqual(bad_bk["status"], 400)
+            self.assertIsInstance(bad_bk["error"], str)
+
+            # UI-aligned composition_create
+            bk_payload = {
+                "name": "Rocko Neon",
+                "colors": ["#080d1a", "#f8fafc", "#38bdf8", "#a855f7", "#22d3ee", "#131d35"],
+                "font": "system-ui, sans-serif",
+                "fonts": ["system-ui, sans-serif", "system-ui, sans-serif", "ui-monospace, monospace"],
+                "safe_margin": 6,
+                "intro_style": "kinetic_wipe",
+                "outro_style": "clean_fade",
+            }
+            cr = self.main_mod.invoke("composition_create", {
+                "name": "Launch Video v1",
+                "aspect_ratio": "16:9",
+                "width": 1920,
+                "height": 1080,
+                "fps": 60,
+                "duration_seconds": 21,
+                "brand_kit": bk_payload,
+            }, ctx)
+            self.assertTrue(cr["ok"], cr)
+            cid = cr["composition_id"]
+
+            # UI-aligned brand_kit_save
+            bks = self.main_mod.invoke("brand_kit_save", {
+                "name": "Rocko Neon",
+                "brand_kit": bk_payload,
+                "composition_id": cid,
+                "expected_revision": cr["revision"],
+            }, ctx)
+            self.assertTrue(bks["ok"], bks)
+
+            # UI-aligned beat_sync_attach with timestamps
+            bs = self.main_mod.invoke("beat_sync_attach", {
+                "composition_id": cid,
+                "expected_revision": bks["revision"],
+                "bpm": 120,
+                "timestamps": [0.0, 0.5, 1.0, 1.5],
+                "snap_cuts": False,
+            }, ctx)
+            self.assertTrue(bs["ok"], bs)
+            cues = bs["composition"]["beat_cues"]
+            self.assertEqual([round(c["time_seconds"], 2) for c in cues], [0.0, 0.5, 1.0, 1.5])
+
+            # UI-aligned brag_from_repo
+            brag = self.main_mod.invoke("brag_from_repo", {
+                "repo_path": str(repo_dir),
+                "name": "Repo Launch Reel",
+                "aspect_ratio": "16:9",
+                "fps": 60,
+                "duration_seconds": 36,
+            }, ctx)
+            self.assertTrue(brag["ok"], brag)
+
+            # UI-aligned render_plan (no fps field, planned_output is dict)
+            rp = self.main_mod.invoke("render_plan", {
+                "composition_id": cid,
+                "output_dir": "exports",
+                "backend": "raea",
+            }, ctx)
+            self.assertTrue(rp["ok"], rp)
+            self.assertIsInstance(rp["plan"]["planned_output"], dict)
+
+            # SQLite WAL + busy_timeout check
+            db_path = data_dir / "motion_studio.sqlite3"
+            with self.main_mod.database(db_path, False) as db:
+                jm = db.execute("PRAGMA journal_mode").fetchone()[0]
+                bt = db.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual(str(jm).lower(), "wal")
+            self.assertEqual(bt, 30000)
+
+    def test_rms06_contained_relative_path_independent_of_cwd(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rms06_cwd_") as td:
+            root = Path(td)
+            data_dir = root / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            dot_cwd = root / ".hidden_cwd"
+            dot_cwd.mkdir(parents=True, exist_ok=True)
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(dot_cwd)
+                resolved = self.main_mod.contained("exports/out", [root, data_dir], data_dir)
+                self.assertEqual(resolved, (data_dir / "exports" / "out").absolute())
+            finally:
+                os.chdir(prev_cwd)
+
+    def test_rms07_git_venv_scopes_pip_cache_and_tmp_off_c(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rms07_pip_") as td:
+            root = Path(td)
+            data_dir = root / "apps" / "rocko-motion-studio" / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            fake_git = root / "fake_git"
+            fake_git.write_text("#!/bin/sh\n", encoding="utf-8")
+            pip_calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+            def fake_run(argv, **kwargs):
+                if argv[0] == str(fake_git) and "clone" in argv:
+                    dest = Path(argv[-1])
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / "pyproject.toml").write_text("[project]\nname='ashen-core'\n", encoding="utf-8")
+                    (dest / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
+                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+                if "-m" in argv and "venv" in argv:
+                    vdir = Path(argv[-1])
+                    (vdir / "bin").mkdir(parents=True, exist_ok=True)
+                    py = vdir / "bin" / "python"
+                    py.write_text("#!/bin/sh\n", encoding="utf-8")
+                    os.chmod(py, 0o755)
+                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+                if "-m" in argv and "pip" in argv:
+                    pip_calls.append((list(argv), kwargs.get("env")))
+                    return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+                if "-c" in argv:
+                    return subprocess.CompletedProcess(argv, 0, stdout='{"ashen_module":"ashen_core"}\n', stderr="")
+                raise AssertionError(f"Unexpected cmd: {argv}")
+
+            with (
+                patch.object(self.main_mod.shutil, "which", side_effect=lambda k: str(fake_git) if k == "git" else None),
+                patch.object(self.backends_mod.subprocess, "run", side_effect=fake_run),
+            ):
+                res = self.backends_mod.install_backend("ashen_core", accept_license=True, data_dir=data_dir)
+            self.assertTrue(res["installed"])
+            # RMS-05: git_venv backend omits None release_tag and sha256
+            self.assertNotIn("release_tag", res)
+            self.assertNotIn("sha256", res)
+            self.assertEqual(len(pip_calls), 1)
+            pip_argv, pip_env = pip_calls[0]
+            self.assertIn("--no-cache-dir", pip_argv)
+            self.assertIsInstance(pip_env, dict)
+            expected_prefix = str(data_dir / "_tmp")
+            for var in ("TMPDIR", "TEMP", "TMP", "PIP_CACHE_DIR", "XDG_CACHE_HOME"):
+                self.assertTrue(
+                    pip_env[var].startswith(expected_prefix),
+                    f"{var}={pip_env[var]!r} not under {expected_prefix!r}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
 

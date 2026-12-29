@@ -238,18 +238,22 @@ function parseResolution(rawRes, aspectRatio) {
   return { width: preset.width, height: preset.height };
 }
 
-function normalizeShot(raw, index) {
+function normalizeShot(raw, index, fps = 60) {
   const base = createShotFromRecipe(raw.recipe || raw.type || 'product_launch', index + 1);
   const rawNodes = raw.nodes || raw.highlights || raw.bullets;
   const nodes = Array.isArray(rawNodes)
     ? rawNodes.map((n) => (typeof n === 'string' ? n : String(n.label || n.name || n.id || 'Node')))
     : base.nodes;
   const cam = raw.camera && typeof raw.camera === 'object' ? raw.camera : {};
+  const framesNum = Number(raw.duration_frames);
+  const durationFromFrames = Number.isFinite(framesNum) && framesNum > 0 && fps > 0
+    ? Math.round((framesNum / fps) * 1000) / 1000
+    : null;
   return {
     shot_id: String(raw.shot_id || raw.id || base.shot_id),
     recipe: String(raw.recipe || raw.type || base.recipe),
     title: String(raw.title || raw.name || base.title),
-    duration: Math.max(0.5, Number(raw.duration ?? raw.duration_sec ?? raw.duration_seconds ?? base.duration)),
+    duration: Math.max(0.5, Number(durationFromFrames ?? raw.duration ?? raw.duration_sec ?? raw.duration_seconds ?? base.duration)),
     kicker: String(raw.kicker ?? raw.badge ?? base.kicker),
     headline: String(raw.headline ?? raw.text ?? raw.title ?? base.headline),
     subtitle: String(raw.subtitle ?? raw.description ?? base.subtitle),
@@ -274,6 +278,42 @@ function normalizeShot(raw, index) {
   };
 }
 
+function serializeBrandKitForBackend(brandKit) {
+  const bk = brandKit || BRAND_PRESETS[0];
+  const col = bk.colors && typeof bk.colors === 'object' && !Array.isArray(bk.colors) ? bk.colors : {};
+  const colors = Array.isArray(bk.colors)
+    ? bk.colors.map((v) => String(v))
+    : [
+      String(col.background || BRAND_PRESETS[0].colors.background),
+      String(col.text || BRAND_PRESETS[0].colors.text),
+      String(col.primary || BRAND_PRESETS[0].colors.primary),
+      String(col.secondary || BRAND_PRESETS[0].colors.secondary),
+      String(col.accent || BRAND_PRESETS[0].colors.accent),
+      String(col.surface || BRAND_PRESETS[0].colors.surface),
+    ];
+  const fnt = bk.fonts && typeof bk.fonts === 'object' && !Array.isArray(bk.fonts) ? bk.fonts : {};
+  const fonts = Array.isArray(bk.fonts)
+    ? bk.fonts.map((v) => String(v))
+    : [
+      String(fnt.heading || BRAND_PRESETS[0].fonts.heading),
+      String(fnt.body || BRAND_PRESETS[0].fonts.body),
+      String(fnt.mono || BRAND_PRESETS[0].fonts.mono),
+    ];
+  const out = {
+    name: String(bk.name || BRAND_PRESETS[0].name),
+    colors,
+    font: fonts[0] || BRAND_PRESETS[0].fonts.heading,
+    fonts,
+    safe_margin: clamp(Number(bk.safe_margin_pct ?? bk.safe_margin ?? BRAND_PRESETS[0].safe_margin_pct), 2, 15),
+    intro_style: String(bk.intro_style || BRAND_PRESETS[0].intro_style),
+    outro_style: String(bk.outro_style || BRAND_PRESETS[0].outro_style),
+  };
+  if (bk.logo_path) {
+    out.logo_path = String(bk.logo_path);
+  }
+  return out;
+}
+
 function normalizeBrandKit(rawBrand) {
   const fallback = BRAND_PRESETS[0];
   if (!rawBrand || typeof rawBrand !== 'object') {
@@ -287,22 +327,24 @@ function normalizeBrandKit(rawBrand) {
       logo_path: '',
     };
   }
-  const col = rawBrand.colors && typeof rawBrand.colors === 'object' ? rawBrand.colors : rawBrand;
-  const fnt = rawBrand.fonts && typeof rawBrand.fonts === 'object' ? rawBrand.fonts : {};
+  const colArr = Array.isArray(rawBrand.colors) ? rawBrand.colors : null;
+  const col = !colArr && rawBrand.colors && typeof rawBrand.colors === 'object' ? rawBrand.colors : rawBrand;
+  const fntArr = Array.isArray(rawBrand.fonts) ? rawBrand.fonts : null;
+  const fnt = !fntArr && rawBrand.fonts && typeof rawBrand.fonts === 'object' ? rawBrand.fonts : {};
   return {
     name: String(rawBrand.name || fallback.name),
     colors: {
-      background: String(col.background || col.bg || fallback.colors.background),
-      surface: String(col.surface || fallback.colors.surface),
-      primary: String(col.primary || fallback.colors.primary),
-      secondary: String(col.secondary || fallback.colors.secondary),
-      accent: String(col.accent || fallback.colors.accent),
-      text: String(col.text || fallback.colors.text),
+      background: String((colArr && colArr[0]) || col.background || col.bg || fallback.colors.background),
+      text: String((colArr && colArr[1]) || col.text || fallback.colors.text),
+      primary: String((colArr && colArr[2]) || col.primary || fallback.colors.primary),
+      secondary: String((colArr && colArr[3]) || col.secondary || fallback.colors.secondary),
+      accent: String((colArr && colArr[4]) || col.accent || fallback.colors.accent),
+      surface: String((colArr && colArr[5]) || col.surface || fallback.colors.surface),
     },
     fonts: {
-      heading: String(fnt.heading || rawBrand.font_heading || fallback.fonts.heading),
-      body: String(fnt.body || rawBrand.font_body || fallback.fonts.body),
-      mono: String(fnt.mono || fallback.fonts.mono),
+      heading: String((fntArr && fntArr[0]) || fnt.heading || rawBrand.font_heading || rawBrand.font || fallback.fonts.heading),
+      body: String((fntArr && fntArr[1]) || fnt.body || rawBrand.font_body || rawBrand.font || fallback.fonts.body),
+      mono: String((fntArr && fntArr[2]) || fnt.mono || fallback.fonts.mono),
     },
     safe_margin_pct: clamp(Number(rawBrand.safe_margin_pct ?? rawBrand.safe_margin ?? fallback.safe_margin_pct), 2, 15),
     intro_style: String(rawBrand.intro_style || fallback.intro_style),
@@ -330,7 +372,7 @@ function normalizeComposition(rawResponse) {
     ? raw.shots
     : (Array.isArray(raw.scenes) ? raw.scenes : fallback.shots);
   const shots = rawShots.length > 0
-    ? rawShots.map((s, idx) => normalizeShot(s, idx))
+    ? rawShots.map((s, idx) => normalizeShot(s, idx, fps))
     : fallback.shots;
 
   const timeline = computeShotTimeline(shots);
@@ -341,7 +383,7 @@ function normalizeComposition(rawResponse) {
       ? raw.beat_cues
       : (Array.isArray(raw.beats) ? raw.beats : generateBeatGrid(120, timeline.totalDuration, 0)));
   const beats = beatArr
-    .map((b) => (typeof b === 'number' ? b : Number(b && (b.time ?? b.timestamp ?? b.sec))))
+    .map((b) => (typeof b === 'number' ? b : Number(b && (b.time_seconds ?? b.time ?? b.timestamp ?? b.sec))))
     .filter((n) => Number.isFinite(n) && n >= 0);
 
   return {
@@ -1656,15 +1698,11 @@ async function handleSaveBrandKit(evt) {
 
   const payload = {
     name: brandKit.name,
-    colors: brandKit.colors,
-    fonts: brandKit.fonts,
-    safe_margin_pct: brandKit.safe_margin_pct,
-    intro_style: brandKit.intro_style,
-    outro_style: brandKit.outro_style,
-    composition_id: state.composition.composition_id,
+    brand_kit: serializeBrandKitForBackend(brandKit),
   };
-  if (brandKit.logo_path) {
-    payload.logo_path = brandKit.logo_path;
+  if (state.composition.composition_id) {
+    payload.composition_id = state.composition.composition_id;
+    payload.expected_revision = state.composition.revision;
   }
 
   try {
@@ -1760,15 +1798,18 @@ async function handleAttachBeatSync(evt) {
   renderTimeline();
 
   try {
-    const res = await callTool('beat_sync_attach', {
+    const maxDur = Number(state.composition.duration_sec) || computeShotTimeline(state.composition.shots).totalDuration;
+    const boundedBeats = beats.filter((t) => Number.isFinite(t) && t >= 0 && t <= maxDur);
+    const beatPayload = {
       composition_id: state.composition.composition_id,
       expected_revision: state.composition.revision,
       bpm,
-      offset_sec: offset,
-      source,
-      beats,
       snap_cuts: false,
-    });
+    };
+    if (boundedBeats.length > 0) {
+      beatPayload.timestamps = boundedBeats;
+    }
+    const res = await callTool('beat_sync_attach', beatPayload);
     if (!res.offline && res.data) {
       if (res.data.composition) {
         applyCompositionToWorkspace(normalizeComposition(res.data), true);
@@ -1854,7 +1895,6 @@ async function handleRenderPlan() {
       composition_id: state.composition.composition_id,
       output_dir: outputDir,
       backend,
-      fps: state.composition.fps,
     });
     if (!res.offline && res.data) {
       setPipelineOutput(res.data);
@@ -1955,7 +1995,7 @@ async function handleRuntimeProbe() {
         mode: 'offline_preview',
         tool: 'runtime_status',
         app_id: APP_ID,
-        version: '0.3.0',
+        version: '0.3.3',
         note: 'Host bridge not connected; read-only engine probes run via host.',
       });
     }
@@ -2045,8 +2085,8 @@ function openNewCompositionModal() {
         width: dims.width,
         height: dims.height,
         fps,
-        duration_sec: durationSec,
-        brand_kit: state.composition.brand_kit,
+        duration_seconds: durationSec,
+        brand_kit: serializeBrandKitForBackend(state.composition.brand_kit),
       });
       if (!res.offline && res.data) {
         applyCompositionToWorkspace(normalizeComposition(res.data));
@@ -2116,7 +2156,7 @@ function openBragFromRepoModal() {
     className: 'text-input',
     type: 'number',
     value: '36',
-    attrs: { id: 'brag-dur', min: '15', max: '90', step: '1' },
+    attrs: { id: 'brag-dur', min: '30', max: '60', step: '1' },
   });
   setChildren(durRow, [durLbl, durInput]);
   setChildren(grid, [ratioRow, durRow]);
@@ -2138,7 +2178,7 @@ function openBragFromRepoModal() {
     }
     const name = nameInput.value.trim() || 'Repo Launch Reel';
     const aspectRatio = ratioSel.value || '16:9';
-    const durationSec = clamp(Number(durInput.value) || 36, 15, 90);
+    const durationSec = clamp(Number(durInput.value) || 36, 30, 60);
 
     try {
       const res = await callTool('brag_from_repo', {
@@ -2146,7 +2186,7 @@ function openBragFromRepoModal() {
         name,
         aspect_ratio: aspectRatio,
         fps: state.composition.fps,
-        duration_sec: durationSec,
+        duration_seconds: durationSec,
       });
       if (!res.offline && res.data) {
         applyCompositionToWorkspace(normalizeComposition(res.data));

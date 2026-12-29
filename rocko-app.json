@@ -16,13 +16,14 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
   "permissions": [
     "data.read",
     "data.write",
     "workspace.read",
-    "workspace.write"
+    "workspace.write",
+    "network"
   ],
   "ui": {
     "entrypoint": "ui/index.html"
@@ -68,16 +69,13 @@
             "type": "integer"
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
           }
         },
         "required": [
@@ -196,16 +194,13 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
           }
         },
         "required": [
@@ -254,16 +249,13 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
           }
         },
         "required": [
@@ -461,16 +453,19 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "current_sha256": {
+            "type": "string"
           }
         },
         "required": [
@@ -573,16 +568,19 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "current_sha256": {
+            "type": "string"
           }
         },
         "required": [
@@ -708,16 +706,13 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
           }
         },
         "required": [
@@ -791,16 +786,19 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "current_sha256": {
+            "type": "string"
           }
         },
         "required": [
@@ -861,16 +859,25 @@
             "type": "integer"
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "current_sha256": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -956,19 +963,36 @@
             "additionalProperties": true
           },
           "planned_output": {
-            "type": "string"
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "current_sha256": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "clip_count": {
+            "type": "integer"
           }
         },
         "required": [
@@ -1034,16 +1058,31 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "current_sha256": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "clip_count": {
+            "type": "integer"
           }
         },
         "required": [
@@ -1096,16 +1135,13 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
           }
         },
         "required": [
@@ -1166,16 +1202,13 @@
             "additionalProperties": true
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
           }
         },
         "required": [
@@ -1190,7 +1223,8 @@
       "handler": "python",
       "permissions": [
         "data.read",
-        "data.write"
+        "data.write",
+        "network"
       ],
       "input_schema": {
         "type": "object",
@@ -1314,22 +1348,28 @@
             "type": "integer"
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
           "ok"
         ],
-        "additionalProperties": false
+        "additionalProperties": true
       }
     },
     {
@@ -1395,16 +1435,10 @@
             "type": "integer"
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
+          },
+          "path_detected": {
+            "type": "string"
           }
         },
         "required": [
@@ -1580,22 +1614,13 @@
             "type": "integer"
           },
           "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "type": "string"
           }
         },
         "required": [
           "ok"
         ],
-        "additionalProperties": false
+        "additionalProperties": true
       }
     }
   ],
