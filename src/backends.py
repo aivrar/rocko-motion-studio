@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 RECEIPT_FILENAME = "install.json"
 RECEIPT_SCHEMA_VERSION = 1
 
@@ -47,6 +47,10 @@ MAX_INSTALL_TIMEOUT = 600
 DEFAULT_RENDER_TIMEOUT = 180
 MAX_RENDER_TIMEOUT = 600
 HTTP_TIMEOUT_SECONDS = 60
+RAEA_QUALITY_PRESETS = ("draft", "high", "master")
+DEFAULT_RAEA_QUALITY = "high"
+MAX_RAEA_DIAGNOSTIC_BYTES = 256 * 1024
+MAX_RAEA_REPORTED_FINDINGS = 12
 
 ALLOWED_DOWNLOAD_HOSTS = frozenset({
     "api.github.com",
@@ -2060,6 +2064,192 @@ def _detect_verified_cli_contract(help_text: str, subcommands: tuple[str, ...]) 
     return found_sub, out_flag
 
 
+def _read_bounded_json_file(path: Path, job_dir: Path) -> dict[str, Any] | None:
+    try:
+        safe_path = validate_safe_path(path)
+    except Problem:
+        return None
+    if not safe_path.is_relative_to(job_dir) or not safe_path.is_file():
+        return None
+    try:
+        if safe_path.stat().st_size > MAX_RAEA_DIAGNOSTIC_BYTES:
+            return None
+        data = json.loads(safe_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _compact_raea_finding(item: Any, *, default_source_prefix: bool = False) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    raw_source = str(item.get("source") or "").strip()
+    if default_source_prefix:
+        if not raw_source:
+            source = "floor"
+        elif not raw_source.lower().startswith("floor"):
+            source = f"floor.{raw_source}"
+        else:
+            source = raw_source
+    else:
+        source = raw_source or "unknown"
+    finding: dict[str, Any] = {
+        "id": str(item.get("id") or "")[:120],
+        "source": source[:120],
+        "severity": str(item.get("severity") or "warn").lower()[:32],
+        "what": str(item.get("what") or item.get("message") or "")[:240],
+    }
+    fix = item.get("fix")
+    if isinstance(fix, str) and fix.strip():
+        finding["fix"] = fix.strip()[:240]
+    where = item.get("where")
+    if isinstance(where, dict):
+        frames = where.get("frames")
+        if isinstance(frames, list) and len(frames) <= 8:
+            finding["frames"] = frames
+    return finding
+
+
+def _is_floor_finding(finding: dict[str, Any]) -> bool:
+    source = str(finding.get("source") or "").lower()
+    fid = str(finding.get("id") or "").lower()
+    return source == "floor" or source.startswith("floor.") or fid.startswith("floor.")
+
+
+def _parse_inline_raea_json(*texts: str) -> dict[str, Any] | None:
+    for text in texts:
+        if not text:
+            continue
+        stripped = text.strip()
+        candidates = [stripped]
+        candidates.extend(line.strip() for line in stripped.splitlines() if line.strip().startswith("{"))
+        for candidate in candidates:
+            if not candidate.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict) and isinstance(parsed.get("findings"), list):
+                return parsed
+    return None
+
+
+def _collect_raea_floor_diagnostics(
+    out_mp4: Path,
+    job_dir: Path,
+    stdout: str,
+    stderr: str,
+) -> dict[str, Any]:
+    """Collect post-render Raea .floor.json / .check.json (or inline JSON) diagnostics."""
+    floor_json_path = out_mp4.with_suffix(".floor.json")
+    check_json_path = out_mp4.with_suffix(".check.json")
+    floor_data = _read_bounded_json_file(floor_json_path, job_dir)
+    check_data = _read_bounded_json_file(check_json_path, job_dir)
+    inline_data = (
+        _parse_inline_raea_json(stdout, stderr)
+        if floor_data is None and check_data is None
+        else None
+    )
+
+    floor_findings: list[dict[str, Any]] = []
+    non_floor_errors: list[dict[str, Any]] = []
+    seen_floor_keys: set[tuple[str, str]] = set()
+
+    def _add_floor(compact: dict[str, Any] | None) -> None:
+        if compact is None:
+            return
+        key = (compact["source"].lower(), compact["what"])
+        if key not in seen_floor_keys:
+            seen_floor_keys.add(key)
+            floor_findings.append(compact)
+
+    if isinstance(check_data, dict) and isinstance(check_data.get("findings"), list):
+        for raw in check_data["findings"]:
+            compact = _compact_raea_finding(raw, default_source_prefix=False)
+            if compact is None:
+                continue
+            if _is_floor_finding(compact):
+                _add_floor(compact)
+            elif compact["severity"] == "error":
+                non_floor_errors.append(compact)
+
+    if isinstance(floor_data, dict) and isinstance(floor_data.get("findings"), list):
+        for raw in floor_data["findings"]:
+            _add_floor(_compact_raea_finding(raw, default_source_prefix=True))
+
+    inline_floor_found = False
+    if isinstance(inline_data, dict) and isinstance(inline_data.get("findings"), list):
+        is_check_obj = inline_data.get("object") == "goal.check.file"
+        for raw in inline_data["findings"]:
+            compact = _compact_raea_finding(raw, default_source_prefix=not is_check_obj)
+            if compact is None:
+                continue
+            if _is_floor_finding(compact):
+                inline_floor_found = True
+                _add_floor(compact)
+            elif compact["severity"] == "error":
+                non_floor_errors.append(compact)
+
+    has_post_render_floor_context = (
+        floor_data is not None
+        or (isinstance(check_data, dict) and check_data.get("at") in (None, "render"))
+        or inline_floor_found
+    )
+    only_floor_failed = (
+        len(floor_findings) > 0
+        and len(non_floor_errors) == 0
+        and has_post_render_floor_context
+    )
+
+    summary_items = (floor_findings + non_floor_errors)[:3]
+    summary = "; ".join(
+        f"{item['source']} ({item['severity']}): {item['what']}" if item["what"] else f"{item['source']} ({item['severity']})"
+        for item in summary_items
+    )
+    if len(floor_findings) + len(non_floor_errors) > 3:
+        summary += f" (+{len(floor_findings) + len(non_floor_errors) - 3} more)"
+
+    bounded_floor = floor_findings[:MAX_RAEA_REPORTED_FINDINGS]
+    bounded_non_floor = non_floor_errors[:MAX_RAEA_REPORTED_FINDINGS]
+    has_diagnostics = bool(
+        floor_data is not None
+        or check_data is not None
+        or inline_data is not None
+        or bounded_floor
+        or bounded_non_floor
+    )
+    return {
+        "has_diagnostics": has_diagnostics,
+        "only_floor_failed": only_floor_failed,
+        "floor_findings": bounded_floor,
+        "non_floor_errors": bounded_non_floor,
+        "total_floor_findings": len(floor_findings),
+        "summary": summary,
+        "floor_json_path": str(floor_json_path) if floor_data is not None else None,
+        "check_json_path": str(check_json_path) if check_data is not None else None,
+        "check_passed": check_data.get("passed") if isinstance(check_data, dict) else None,
+    }
+
+
+def _build_floor_diagnostics_payload(diag: dict[str, Any], *, returncode: int, passed: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "passed": passed,
+        "returncode": returncode,
+        "findings": diag["floor_findings"],
+        "total_findings": diag["total_floor_findings"],
+    }
+    if diag["summary"]:
+        payload["summary"] = diag["summary"]
+    if diag["non_floor_errors"]:
+        payload["non_floor_errors"] = diag["non_floor_errors"]
+    if diag["floor_json_path"]:
+        payload["floor_json_path"] = diag["floor_json_path"]
+    if diag["check_json_path"]:
+        payload["check_json_path"] = diag["check_json_path"]
+    return payload
+
+
 def execute_render(
     composition: dict[str, Any],
     *,
@@ -2068,12 +2258,20 @@ def execute_render(
     output_name: str = "out.mp4",
     tsx_source: str | None = None,
     run_check: bool = False,
+    quality: str | None = DEFAULT_RAEA_QUALITY,
     timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Execute a live render job inside data/renders/<job_id>/ using an installed backend."""
     meta = get_backend_meta(backend)
     if type(run_check) is not bool:
         raise Problem("run_check must be a boolean", 400)
+    selected_quality = DEFAULT_RAEA_QUALITY if quality is None else quality
+    if not isinstance(selected_quality, str) or selected_quality not in RAEA_QUALITY_PRESETS:
+        raise Problem(
+            f"quality must be one of: {', '.join(RAEA_QUALITY_PRESETS)}",
+            400,
+            code="invalid_quality",
+        )
     timeout = DEFAULT_RENDER_TIMEOUT if timeout_seconds is None else timeout_seconds
     if type(timeout) is not int or not 5 <= timeout <= MAX_RENDER_TIMEOUT:
         raise Problem(f"timeout_seconds must be an integer between 5 and {MAX_RENDER_TIMEOUT}", 400)
@@ -2138,29 +2336,61 @@ def execute_render(
                 )
 
         run_res = run_bounded(
-            [str(entry_path), "render", str(edit_path), "-o", str(out_mp4)],
+            [str(entry_path), "render", str(edit_path), "--quality", selected_quality, "-o", str(out_mp4)],
             cwd=job_dir,
             timeout=timeout,
         )
+        diag = _collect_raea_floor_diagnostics(out_mp4, job_dir, run_res["stdout"], run_res["stderr"])
+        floor_only_warning_pass = False
         if run_res["returncode"] != 0:
-            raise Problem(
-                f"Raea render exited with code {run_res['returncode']}",
-                502,
-                code="render_failed",
-                job_id=job_id,
-                job_dir=str(job_dir),
-                command=run_res["command"],
-                stdout=run_res["stdout"],
-                stderr=run_res["stderr"],
-                logs_truncated=run_res["logs_truncated"],
-            )
+            if out_mp4.is_symlink():
+                validate_safe_path(out_mp4)
+            mp4_ready = False
+            if out_mp4.is_file():
+                safe_candidate = validate_safe_path(out_mp4)
+                if safe_candidate.is_relative_to(job_dir) and safe_candidate.stat().st_size > 0:
+                    mp4_ready = True
+            if (not run_check) and mp4_ready and diag["only_floor_failed"]:
+                floor_only_warning_pass = True
+            else:
+                error_details: dict[str, Any] = {
+                    "code": "raea_floor_failed" if diag["only_floor_failed"] else "render_failed",
+                    "job_id": job_id,
+                    "job_dir": str(job_dir),
+                    "quality": selected_quality,
+                    "command": run_res["command"],
+                    "stdout": run_res["stdout"],
+                    "stderr": run_res["stderr"],
+                    "logs_truncated": run_res["logs_truncated"],
+                }
+                if diag["has_diagnostics"]:
+                    error_details["floor_diagnostics"] = _build_floor_diagnostics_payload(
+                        diag,
+                        returncode=run_res["returncode"],
+                        passed=False,
+                    )
+                if diag["only_floor_failed"] and diag["summary"]:
+                    err_msg = (
+                        f"Raea render failed post-render floor check (exit {run_res['returncode']}): "
+                        f"{diag['summary']}"
+                    )
+                    err_status = 422 if run_check else 502
+                elif diag["summary"]:
+                    err_msg = f"Raea render exited with code {run_res['returncode']}: {diag['summary']}"
+                    err_status = 502
+                else:
+                    err_msg = f"Raea render exited with code {run_res['returncode']}"
+                    err_status = 502
+                raise Problem(err_msg, err_status, **error_details)
+
         size_bytes, digest = _verify_output_file(out_mp4, job_dir)
         duration_sec, measured = probe_media_duration(out_mp4)
-        return {
+        result_payload: dict[str, Any] = {
             "job_id": job_id,
             "composition_id": composition["composition_id"],
             "revision": composition["revision"],
             "backend": backend,
+            "quality": selected_quality,
             "runtime_source": status["source"],
             "job_dir": str(job_dir),
             "output_path": str(out_mp4),
@@ -2180,6 +2410,13 @@ def execute_render(
             "elapsed_seconds": run_res["elapsed_seconds"],
             "license_disclosure": disclosure,
         }
+        if floor_only_warning_pass or diag["floor_findings"]:
+            result_payload["floor_diagnostics"] = _build_floor_diagnostics_payload(
+                diag,
+                returncode=run_res["returncode"],
+                passed=not floor_only_warning_pass and diag["check_passed"] is not False,
+            )
+        return result_payload
 
     if backend == "ashen_core":
         receipt = status.get("receipt") or {}

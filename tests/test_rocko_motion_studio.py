@@ -276,7 +276,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.3.1")
+        self.assertEqual(manifest.get("version"), "0.3.2")
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -809,7 +809,7 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         self.assertCountEqual(schema["enum"], [*legacy, *expected])
         with patch.object(self.main_mod.shutil, "which", side_effect=lambda key: key == "raea"):
             status = self._invoke("runtime_status", read_only=True)
-        self.assertEqual(status["version"], "0.3.1")
+        self.assertEqual(status["version"], "0.3.2")
         recipe = "3D Cinematic Shot (Ashen Core)"
         self.assertEqual(self._invoke("composition_list")["templates"], [
             "Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
@@ -1739,6 +1739,237 @@ class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
             res = self._invoke("render_execute", {"composition_id": cid, "backend": "raea"})
             self.assertIs(res["ok"], False)
             self.assertIn("Symbolic links", res["error"])
+
+    def test_raea_quality_flag_default_presets_and_validation(self) -> None:
+        raea_root = self.shared_dir / "raea"
+        raea_bin = raea_root / "bin" / "raea"
+        raea_bin.parent.mkdir(parents=True, exist_ok=True)
+        raea_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(raea_bin, 0o755)
+        self.backends_mod._atomic_write_json(
+            raea_root / "install.json",
+            {
+                "schema_version": 1,
+                "managed": True,
+                "backend": "raea",
+                "install_root": str(raea_root),
+                "binary_path": str(raea_bin),
+                "entrypoint_path": str(raea_bin),
+                "version": "raea 0.5.0",
+            },
+        )
+        cid, _ = self._create_comp("Raea Quality Test")
+        seen_cmds: list[list[str]] = []
+
+        def fake_raea_run(argv, **kwargs):
+            seen_cmds.append(list(argv))
+            out_path = Path(argv[argv.index("-o") + 1])
+            out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42QUALITY_MP4")
+            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+        with (
+            patch.object(self.main_mod.shutil, "which", return_value=None),
+            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_raea_run),
+        ):
+            # Default quality must be "high" and passed via --quality high
+            res_default = self._invoke("render_execute", {"composition_id": cid, "backend": "raea"})
+            self.assertTrue(res_default["ok"], res_default)
+            self.assertEqual(res_default["quality"], "high")
+            q_idx = seen_cmds[-1].index("--quality")
+            self.assertEqual(seen_cmds[-1][q_idx + 1], "high")
+
+            # Explicit presets draft and master forwarded accurately
+            for preset in ("draft", "master"):
+                res_q = self._invoke(
+                    "render_execute",
+                    {"composition_id": cid, "backend": "raea", "quality": preset},
+                )
+                self.assertTrue(res_q["ok"], res_q)
+                self.assertEqual(res_q["quality"], preset)
+                q_idx = seen_cmds[-1].index("--quality")
+                self.assertEqual(seen_cmds[-1][q_idx + 1], preset)
+
+            # Invalid quality rejected with 400 before invoking raea
+            prev_count = len(seen_cmds)
+            bad_q = self._invoke(
+                "render_execute",
+                {"composition_id": cid, "backend": "raea", "quality": "ultra"},
+            )
+            self.assertIs(bad_q["ok"], False)
+            self.assertEqual(bad_q.get("status"), 400)
+            self.assertEqual(bad_q.get("code"), "invalid_quality")
+            self.assertEqual(len(seen_cmds), prev_count)
+
+    def test_raea_floor_warning_recovery_vs_strict_run_check_and_diagnostics(self) -> None:
+        raea_root = self.shared_dir / "raea"
+        raea_bin = raea_root / "bin" / "raea"
+        raea_bin.parent.mkdir(parents=True, exist_ok=True)
+        raea_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(raea_bin, 0o755)
+        self.backends_mod._atomic_write_json(
+            raea_root / "install.json",
+            {
+                "schema_version": 1,
+                "managed": True,
+                "backend": "raea",
+                "install_root": str(raea_root),
+                "binary_path": str(raea_bin),
+                "entrypoint_path": str(raea_bin),
+                "version": "raea 0.5.0",
+            },
+        )
+        cid, _ = self._create_comp("Raea Floor Test")
+
+        def floor_only_fail(argv, **kwargs):
+            if argv[1] == "check":
+                return subprocess.CompletedProcess(argv, 0, stdout="check ok\n", stderr="")
+            out_path = Path(argv[argv.index("-o") + 1])
+            out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42FLOOR_WARNING_MP4")
+            out_path.with_suffix(".floor.json").write_text(
+                json.dumps(
+                    {
+                        "raea": "0.2.0",
+                        "findings": [
+                            {
+                                "id": "blotching#12ab34",
+                                "source": "blotching",
+                                "severity": "error",
+                                "where": {"frames": [10, 11]},
+                                "what": "dark gradient banding detected on background",
+                                "fix": "use --quality high or master",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_path.with_suffix(".check.json").write_text(
+                json.dumps(
+                    {
+                        "object": "goal.check.file",
+                        "v": 2,
+                        "at": "render",
+                        "file": out_path.name,
+                        "passed": False,
+                        "checks": ["frames", "floor", "render"],
+                        "findings": [
+                            {
+                                "id": "floor.blotching#12ab34",
+                                "source": "floor.blotching",
+                                "severity": "error",
+                                "where": {"frames": [10, 11]},
+                                "what": "dark gradient banding detected on background",
+                                "fix": "use --quality high or master",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="floor.blotching failed\n")
+
+        with (
+            patch.object(self.main_mod.shutil, "which", return_value=None),
+            patch.object(self.backends_mod.subprocess, "run", side_effect=floor_only_fail),
+        ):
+            # 1. run_check=False + valid non-empty MP4 + floor-only non-zero exit -> succeeds with floor_diagnostics
+            recovered = self._invoke(
+                "render_execute",
+                {"composition_id": cid, "backend": "raea", "output_name": "grad.mp4", "run_check": False},
+            )
+            self.assertTrue(recovered["ok"], recovered)
+            self.assertTrue(Path(recovered["output_path"]).is_file())
+            self.assertEqual(len(recovered["floor_diagnostics"]["findings"]), 1)
+            self.assertEqual(recovered["floor_diagnostics"]["findings"][0]["source"], "floor.blotching")
+            self.assertIn("dark gradient banding", recovered["floor_diagnostics"]["summary"])
+            self.assertEqual(recovered["floor_diagnostics"]["returncode"], 1)
+            self.assertIs(recovered["floor_diagnostics"]["passed"], False)
+
+            # 2. run_check=True stays STRICT -> fails with 422 and clear floor JSON diagnostics
+            strict_fail = self._invoke(
+                "render_execute",
+                {"composition_id": cid, "backend": "raea", "output_name": "strict.mp4", "run_check": True},
+            )
+            self.assertIs(strict_fail["ok"], False)
+            self.assertEqual(strict_fail.get("status"), 422)
+            self.assertEqual(strict_fail.get("code"), "raea_floor_failed")
+            self.assertIn("floor.blotching", strict_fail["error"])
+            self.assertIn("dark gradient banding", strict_fail["error"])
+            self.assertEqual(strict_fail["floor_diagnostics"]["findings"][0]["source"], "floor.blotching")
+
+        # 3. Non-floor error in check.json fails even when run_check=False and MP4 exists, with diagnostics attached
+        def mixed_error_fail(argv, **kwargs):
+            out_path = Path(argv[argv.index("-o") + 1])
+            out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42MIXED_ERR_MP4")
+            out_path.with_suffix(".check.json").write_text(
+                json.dumps(
+                    {
+                        "object": "goal.check.file",
+                        "v": 2,
+                        "at": "render",
+                        "passed": False,
+                        "findings": [
+                            {
+                                "id": "render.missing-asset#1",
+                                "source": "render.missing-asset",
+                                "severity": "error",
+                                "what": "missing video clip",
+                            },
+                            {
+                                "id": "floor.blotching#2",
+                                "source": "floor.blotching",
+                                "severity": "warn",
+                                "what": "slight banding",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="render error")
+
+        with (
+            patch.object(self.main_mod.shutil, "which", return_value=None),
+            patch.object(self.backends_mod.subprocess, "run", side_effect=mixed_error_fail),
+        ):
+            mixed = self._invoke(
+                "render_execute",
+                {"composition_id": cid, "backend": "raea", "run_check": False},
+            )
+            self.assertIs(mixed["ok"], False)
+            self.assertEqual(mixed.get("status"), 502)
+            self.assertEqual(mixed.get("code"), "render_failed")
+            self.assertIn("missing video clip", mixed["error"])
+            self.assertIn("floor_diagnostics", mixed)
+
+        # 4. Floor JSON failure WITHOUT a written MP4 fails with clear floor diagnostics
+        def no_mp4_floor_fail(argv, **kwargs):
+            out_path = Path(argv[argv.index("-o") + 1])
+            out_path.with_suffix(".floor.json").write_text(
+                json.dumps(
+                    {
+                        "raea": "0.2.0",
+                        "findings": [
+                            {"id": "frozen#1", "source": "frozen", "severity": "error", "what": "nothing changes for 10.0 s"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="floor check failed")
+
+        with (
+            patch.object(self.main_mod.shutil, "which", return_value=None),
+            patch.object(self.backends_mod.subprocess, "run", side_effect=no_mp4_floor_fail),
+        ):
+            no_mp4 = self._invoke(
+                "render_execute",
+                {"composition_id": cid, "backend": "raea", "run_check": False},
+            )
+            self.assertIs(no_mp4["ok"], False)
+            self.assertEqual(no_mp4.get("code"), "raea_floor_failed")
+            self.assertIn("floor.frozen", no_mp4["error"])
+            self.assertEqual(no_mp4["floor_diagnostics"]["findings"][0]["source"], "floor.frozen")
 
 
 if __name__ == "__main__":

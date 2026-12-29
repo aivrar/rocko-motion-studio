@@ -580,6 +580,7 @@ def dispatch(tool, a, ctx):
             output_name=a.get("output_name", "out.mp4"),
             tsx_source=a.get("tsx_source"),
             run_check=a.get("run_check", False),
+            quality=a["quality"] if "quality" in a else _backends.DEFAULT_RAEA_QUALITY,
             timeout_seconds=a.get("timeout_seconds"),
         )
 

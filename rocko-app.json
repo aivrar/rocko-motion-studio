@@ -16,7 +16,7 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
   "permissions": [
     "data.read",
@@ -1447,6 +1447,14 @@
           "run_check": {
             "type": "boolean"
           },
+          "quality": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "high",
+              "master"
+            ]
+          },
           "timeout_seconds": {
             "type": "integer"
           },
@@ -1479,6 +1487,9 @@
             "type": "integer"
           },
           "backend": {
+            "type": "string"
+          },
+          "quality": {
             "type": "string"
           },
           "runtime_source": {
@@ -1533,6 +1544,11 @@
             }
           },
           "check_result": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "floor_diagnostics": {
             "type": "object",
             "properties": {},
             "additionalProperties": true
