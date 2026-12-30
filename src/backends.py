@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.3.4"
 RECEIPT_FILENAME = "install.json"
 RECEIPT_SCHEMA_VERSION = 1
 

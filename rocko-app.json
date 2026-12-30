@@ -16,7 +16,7 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
   "permissions": [
     "data.read",
@@ -40,7 +40,8 @@
         "type": "object",
         "properties": {
           "offset": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -102,34 +103,53 @@
             "type": "string"
           },
           "aspect_ratio": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1"
+            ]
           },
           "width": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192
           },
           "height": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192
           },
           "resolution": {
             "type": "object",
             "properties": {
               "width": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
               },
               "height": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
               }
             },
             "additionalProperties": false
           },
           "fps": {
-            "type": "integer"
+            "type": "integer",
+            "enum": [
+              30,
+              60
+            ]
           },
           "duration": {
-            "type": "number"
+            "type": "number",
+            "maximum": 3600
           },
           "duration_seconds": {
-            "type": "number"
+            "type": "number",
+            "maximum": 3600
           },
           "brand_kit": {
             "type": "object",
@@ -279,16 +299,29 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"
           },
           "operation": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "add",
+              "update",
+              "delete",
+              "reorder"
+            ]
           },
           "action": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "add",
+              "update",
+              "delete",
+              "reorder"
+            ]
           },
           "shot_id": {
             "type": "string"
@@ -309,16 +342,22 @@
                 "type": "string"
               },
               "start_frame": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 0
               },
               "duration_frames": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1
               },
               "start_seconds": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3600
               },
               "duration_seconds": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3600
               },
               "layers": {
                 "type": "array",
@@ -381,7 +420,9 @@
                 "type": "string"
               },
               "duration": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3600
               },
               "kicker": {
                 "type": "string"
@@ -423,7 +464,8 @@
             }
           },
           "index": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0
           }
         },
         "additionalProperties": false,
@@ -489,7 +531,8 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"
@@ -608,34 +651,55 @@
             "type": "string"
           },
           "aspect_ratio": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1"
+            ]
           },
           "width": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192
           },
           "height": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192
           },
           "resolution": {
             "type": "object",
             "properties": {
               "width": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
               },
               "height": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
               }
             },
             "additionalProperties": false
           },
           "fps": {
-            "type": "integer"
+            "type": "integer",
+            "enum": [
+              30,
+              60
+            ]
           },
           "duration": {
-            "type": "number"
+            "type": "number",
+            "minimum": 30,
+            "maximum": 60
           },
           "duration_seconds": {
-            "type": "number"
+            "type": "number",
+            "minimum": 30,
+            "maximum": 60
           },
           "brand_kit": {
             "type": "object",
@@ -736,24 +800,31 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"
           },
           "bpm": {
-            "type": "number"
+            "type": "number",
+            "minimum": 1,
+            "maximum": 600
           },
           "timestamps": {
             "type": "array",
             "items": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3600
             }
           },
           "beat_grid": {
             "type": "array",
             "items": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3600
             }
           },
           "snap_cuts": {
@@ -823,7 +894,8 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"
@@ -902,7 +974,8 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"
@@ -1017,7 +1090,8 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"
@@ -1245,7 +1319,9 @@
             "type": "boolean"
           },
           "timeout_seconds": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 600
           }
         },
         "required": [
@@ -1490,10 +1566,13 @@
             ]
           },
           "timeout_seconds": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 600
           },
           "expected_revision": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "expected_sha256": {
             "type": "string"

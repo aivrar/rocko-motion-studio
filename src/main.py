@@ -51,8 +51,37 @@ def check_size(result):
     return result
 
 
+def _is_c_drive_path(raw, parts=()):
+    stripped = raw.strip()
+    if len(stripped) >= 2 and stripped[0] in ("c", "C") and stripped[1] == ":":
+        return True
+    if raw.startswith("/"):
+        norm_parts = tuple(seg for seg in re.sub(r"/+", "/", raw).split("/") if seg)
+        if len(norm_parts) >= 2 and norm_parts[0].lower() in {"mnt", "cygdrive"} and norm_parts[1].lower() == "c":
+            return True
+        if len(norm_parts) >= 1 and norm_parts[0].lower() == "c":
+            return True
+    return _backends._is_windows_c_mount(parts)
+
+
 def safe(path):
-    return _backends.validate_safe_path(path)
+    if isinstance(path, bool) or not isinstance(path, (str, os.PathLike)):
+        raise Problem("Unsafe path", 400)
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise Problem("Unsafe path", 400)
+    raw_p = Path(raw)
+    if _is_c_drive_path(raw, raw_p.parts):
+        raise Problem("C: drive paths are restricted", 400)
+    if raw.startswith("//"):
+        raise Problem("Unsafe path", 400)
+    resolved = _backends.validate_safe_path(raw)
+    if _is_c_drive_path(str(resolved), resolved.parts):
+        raise Problem("C: drive paths are restricted", 400)
+    real_resolved = Path(os.path.realpath(str(resolved)))
+    if real_resolved != resolved:
+        raise Problem("Symbolic links are restricted", 400)
+    return resolved
 
 
 def locations(ctx):
@@ -65,6 +94,14 @@ def locations(ctx):
         or (base / "data")
     )
     data = safe(data_raw)
+    shared_override = os.environ.get("ROCKO_SHARED_RUNTIMES_DIR")
+    if shared_override is not None and shared_override.strip() != "":
+        raw_shared = shared_override.strip()
+        if _is_c_drive_path(raw_shared, Path(raw_shared).parts):
+            raise Problem("C: drive paths are restricted", 400)
+        if not Path(raw_shared).is_absolute():
+            raise Problem("ROCKO_SHARED_RUNTIMES_DIR must be an absolute safe path", 400)
+        safe(raw_shared)
     roots = [base, data]
     for key in ("workspace_root", "workspace_dir"):
         val = ctx.get(key)
@@ -86,13 +123,15 @@ def contained(value, roots, base):
     if isinstance(value, bool) or not isinstance(value, (str, os.PathLike)):
         raise Problem("Unsafe path", 400)
     raw = os.fspath(value)
-    if not isinstance(raw, str) or not raw or any(c in raw for c in ("\\", ":", "\x00")):
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise Problem("Unsafe path", 400)
+    raw_p = Path(raw)
+    if _is_c_drive_path(raw, raw_p.parts):
+        raise Problem("C: drive paths are restricted", 400)
+    if raw.startswith("//") or any(c in raw for c in ("\\", ":", "\x00")):
         raise Problem("Unsafe path", 400)
     if any(seg == ".." for seg in raw.split("/")):
         raise Problem("Path traversal is restricted", 400)
-    raw_p = Path(raw)
-    if _backends._is_windows_c_mount(raw_p.parts):
-        raise Problem("C: drive paths are restricted", 400)
     if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in raw_p.parts):
         raise Problem("Restricted path", 400)
     candidate = raw_p if raw_p.is_absolute() else (Path(base) / raw_p)
@@ -160,7 +199,7 @@ def brand(value, roots):
     if not isinstance(value, dict):
         raise Problem("Expected brand_kit object")
     kit = dict(value)
-    if kit.get("logo_path"):
+    if "logo_path" in kit and kit["logo_path"] != "":
         kit["logo_path"] = str(contained(kit["logo_path"], roots, roots[0]))
     return kit
 
@@ -203,6 +242,8 @@ def create(a, roots):
 
 
 def scan(a, roots):
+    if "repo_path" not in a:
+        raise Problem("repo_path is required", 400)
     repo = contained(a["repo_path"], roots, roots[0])
     if not repo.is_dir():
         raise Problem("Repository directory missing", 404)
@@ -229,11 +270,12 @@ def scan(a, roots):
         if folder.is_dir():
             for p in sorted(folder.iterdir()):
                 if (
-                    p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                    not p.name.startswith(".")
+                    and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
                     and not p.is_symlink()
                     and p.is_file()
                 ):
-                    images.append(str(p))
+                    images.append(str(contained(p, roots, roots[0])))
                     if len(images) == 6:
                         break
             if len(images) == 6:
@@ -242,7 +284,7 @@ def scan(a, roots):
         {
             **a,
             "name": a.get("name", title),
-            "duration_seconds": number(a.get("duration_seconds", 45), 30, 60),
+            "duration_seconds": number(a.get("duration_seconds", a.get("duration", 45)), 30, 60),
         },
         roots,
     )
@@ -274,7 +316,7 @@ def edit_shot(c, a):
     if op == "reorder":
         order = a.get("order")
         if order is None and old is not None:
-            at = a["index"]
+            at = a.get("index")
             if type(at) != int or not 0 <= at < len(shots):
                 raise Problem("Invalid shot index")
             shots.remove(old)
@@ -353,6 +395,8 @@ def attach(c, a):
         times = [i * 60 / bpm for i in range(count)]
     if not isinstance(times, list):
         raise Problem("Expected timestamp array")
+    if "snap_cuts" in a and type(a["snap_cuts"]) is not bool:
+        raise Problem("snap_cuts must be a boolean", 400)
     frames = sorted({round(number(t, 0, c["duration_seconds"]) * c["fps"]) for t in times})
     if a.get("snap_cuts") and frames:
         from bisect import bisect_left
@@ -378,7 +422,7 @@ def preflight(c, roots, data_dir=None):
                 inspect(item)
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if (k.endswith("_path") or k == "src") and v:
+                if (k.endswith("_path") or k == "src") and v not in (None, ""):
                     if not contained(v, roots, roots[0]).is_file():
                         issues.append(f"Missing asset: {str(v)[:200]}")
                 else:
@@ -480,6 +524,8 @@ def export(tool, c, a, roots, data):
     if not checks["ready"]:
         raise Problem("Composition failed preflight", 422, issues=checks["issues"])
     folder = contained(a.get("output_dir", str(data / "exports" / c["composition_id"])), roots, data)
+    if folder.exists() and not folder.is_dir():
+        raise Problem("output_dir is not a directory", 400)
     html = PLAYER.replace("COMPOSITION_DATA", encoded(c).decode().replace("<", "\\u003c")).encode()
     digest = hashlib.sha256(html).hexdigest()
     # Immutable source names keep earlier handoffs valid after subsequent edits.
@@ -612,8 +658,10 @@ def dispatch(tool, a, ctx):
         )
 
     if tool == "render_execute":
+        cid = a.get("composition_id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise Problem("Invalid composition_id", 400)
         with database(path, False) as db:
-            cid = a.get("composition_id")
             row = db.execute("SELECT body FROM compositions WHERE id=?", (cid,)).fetchone() if db else None
             if not row:
                 raise Problem("Composition not found", 404)
@@ -675,11 +723,14 @@ def dispatch(tool, a, ctx):
             return dict(compositions=rows, templates=RECIPES)
         if tool in {"composition_create", "brag_from_repo"}:
             c = scan(a, roots) if tool == "brag_from_repo" else create(a, roots)
-            if a.get("brand_name"):
-                row = db.execute("SELECT body FROM brands WHERE name=?", (a["brand_name"],)).fetchone()
+            if "brand_name" in a and a["brand_name"] != "":
+                brand_name = a["brand_name"]
+                if not isinstance(brand_name, str) or not brand_name.strip():
+                    raise Problem("Invalid brand_name", 400)
+                row = db.execute("SELECT body FROM brands WHERE name=?", (brand_name,)).fetchone()
                 if not row:
                     raise Problem("Unknown brand kit", 404)
-                c["brand_kit"] = json.loads(row[0])
+                c["brand_kit"] = brand(json.loads(row[0]), roots)
             check_size(response(c))
             db.execute("INSERT INTO compositions VALUES (?,?)", (c["composition_id"], encoded(c).decode()))
             return response(c)
@@ -690,6 +741,8 @@ def dispatch(tool, a, ctx):
             if not a.get("composition_id"):
                 return check_size(dict(name=name, brand_kit=kit))
         cid = a.get("composition_id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise Problem("Invalid composition_id", 400)
         row = db.execute("SELECT body FROM compositions WHERE id=?", (cid,)).fetchone() if db else None
         if not row:
             raise Problem("Composition not found", 404)
