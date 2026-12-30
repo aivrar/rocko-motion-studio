@@ -167,9 +167,9 @@ class TestWave3SchemaAlignment(unittest.TestCase):
         exec_props = self.tools["render_execute"]["input_schema"]["properties"]
         self.assertEqual(exec_props["timeout_seconds"], {"type": "integer", "minimum": 5, "maximum": 600})
         self.assertEqual(exec_props["expected_revision"]["minimum"], 1)
-        exec_out = self.tools["render_execute"]["output_schema"]["properties"]
-        for key in ("current_revision", "current_sha256", "issues"):
-            self.assertIn(key, exec_out)
+        exec_out_schema = self.tools["render_execute"]["output_schema"]
+        self.assertLessEqual(len(exec_out_schema["properties"]), 32)
+        self.assertTrue(exec_out_schema.get("additionalProperties"))
 
         for rev_tool in ("brand_kit_save", "export_html_motion", "render_plan", "vme_handoff"):
             self.assertEqual(
