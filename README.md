@@ -2,12 +2,12 @@
 
 ![Rocko Motion Studio Hero Banner](docs/assets/hero.png)
 
-> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.4`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 12 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
+> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.5`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 12 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
 
 [![CI](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.4, MIT)
+**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.5, MIT)
 
 Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics inside Agent Rocko's sandboxed Canvas. Humans and agents collaborate on the same composition — authoring kinetic typography, product launch reels, isometric system diagrams, math/graph explainers, lower-thirds, and beat-synced cuts — with live 60fps HTML5 Canvas playback, zero-CDN standalone HTML motion exports, deterministic render plans, and verified Video & Motion Editor (VME) timeline handoffs.
 
@@ -108,7 +108,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.4.2` | 3D Asset Factory — WebGL2 Cook-Torrance PBR viewport, shared `ashen_core` rendering, opt-in installers (`TRELLIS.2`, `TripoSR`, `UniRig`, `Hunyuan3D-2`, `HY-Motion-1.0`, `nerfstudio`) & procedural meshes | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
 | [**Rocko Game Studio**](https://github.com/aivrar/rocko-game-studio) | `v0.3.3` | Co-driven 2D & 3D playable game workbench — JS engine packs (Three.js/PlayCanvas/Phaser/Rapier/Gelatin/Rigby2D), Godot 4, shared Raea MP4 render & portable HTML5 export | [Wiki](https://github.com/aivrar/rocko-game-studio/wiki) · [Releases](https://github.com/aivrar/rocko-game-studio/releases) |
 | [**Rocko CAD Studio**](https://github.com/aivrar/rocko-cad-studio) | `v0.3.1` | Code-first parametric mechanical CAD & 3D printing workbench in millimeters — CNC 3D viewport, printability checks, CadQuery/OpenSCAD/FreeCAD installers & binary STL/OBJ export | [Wiki](https://github.com/aivrar/rocko-cad-studio/wiki) · [Releases](https://github.com/aivrar/rocko-cad-studio/releases) |
-| **Rocko Motion Studio** *(this app)* | `v0.3.4` | Code-first 60 FPS motion graphics, explainers & launch video workbench — shared `raea` & `ashen_core`, `openmontage`, `bloodshot`, beat-synced timeline, Brand Kits & VME handoff | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
+| **Rocko Motion Studio** *(this app)* | `v0.3.5` | Code-first 60 FPS motion graphics, explainers & launch video workbench — shared `raea` & `ashen_core`, `openmontage`, `bloodshot`, beat-synced timeline, Brand Kits & VME handoff | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.2` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |
 | [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.2.1` | FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image Turbo, Flux, Wan 2.1 & SDXL LoRA training studio wrapping `ostris/ai-toolkit` | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
 | [**Rocko Model Arena**](https://github.com/aivrar/rocko-model-arena) | `v0.1.0` | Zero-dependency blind side-by-side AI evaluation lab — shuffled cards, unique-word diff highlights, local Elo leaderboard (base 1500, K=32) & Markdown/JSON scorecards | [Wiki](https://github.com/aivrar/rocko-model-arena/wiki) · [Releases](https://github.com/aivrar/rocko-model-arena/releases) |

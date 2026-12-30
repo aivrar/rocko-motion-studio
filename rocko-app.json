@@ -16,7 +16,7 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
   "permissions": [
     "data.read",

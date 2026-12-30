@@ -510,7 +510,12 @@ class TestWave3SecurityAndPathContainment(unittest.TestCase):
 
         # 1. Symlinked directory pointing outside sandbox
         sym_dir = self.workspace_dir / "sym_outside"
-        os.symlink(self.outside, sym_dir)
+        try:
+            os.symlink(self.outside, sym_dir)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Unprivileged Windows lacks symlink privilege (WinError 1314)")
+            raise
 
         r_exp = self._invoke("export_html_motion", {"composition_id": cid, "output_dir": str(sym_dir)})
         self.assertIs(r_exp["ok"], False)

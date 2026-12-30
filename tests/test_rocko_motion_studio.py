@@ -276,7 +276,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.3.4")
+        self.assertEqual(manifest.get("version"), "0.3.5")
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -804,7 +804,7 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         self.assertCountEqual(schema["enum"], [*legacy, *expected])
         with patch.object(self.main_mod.shutil, "which", side_effect=lambda key: key == "raea"):
             status = self._invoke("runtime_status", read_only=True)
-        self.assertEqual(status["version"], "0.3.4")
+        self.assertEqual(status["version"], "0.3.5")
         recipe = "3D Cinematic Shot (Ashen Core)"
         self.assertEqual(self._invoke("composition_list")["templates"], [
             "Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
@@ -1145,15 +1145,19 @@ class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
 
         # Invalid overrides must be rejected (C:, /mnt/c, relative, traversal, symlink)
         sym_override = self.root / "symlink_shared"
-        os.symlink(str(self.workspace_dir), sym_override)
         bad_overrides = [
             r"C:\shared_runtimes",
             "/mnt/c/Users/shared",
             "/cygdrive/c/shared",
             "relative/shared",
             str(self.root / ".." / "escape"),
-            str(sym_override),
         ]
+        try:
+            os.symlink(str(self.workspace_dir), sym_override)
+            bad_overrides.append(str(sym_override))
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
         for bad in bad_overrides:
             with self.subTest(override=bad):
                 with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": bad}):
@@ -1176,13 +1180,20 @@ class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
         real_bin = self.root / "real_raea"
         real_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
         sym_bin = self.root / "sym_raea"
-        os.symlink(real_bin, sym_bin)
-        with patch.object(self.main_mod.shutil, "which", side_effect=lambda name: str(sym_bin) if name == "raea" else None):
-            st = self._invoke("runtime_status", {}, read_only=True)
-            self.assertTrue(st["ok"], st)
-            self.assertIs(st["render_backends"]["raea"], False)
-            self.assertIs(st["external_renderers"]["raea"]["ready"], False)
-            self.assertIn("path_rejected", st["external_renderers"]["raea"])
+        symlink_created = False
+        try:
+            os.symlink(real_bin, sym_bin)
+            symlink_created = True
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+        if symlink_created:
+            with patch.object(self.main_mod.shutil, "which", side_effect=lambda name: str(sym_bin) if name == "raea" else None):
+                st = self._invoke("runtime_status", {}, read_only=True)
+                self.assertTrue(st["ok"], st)
+                self.assertIs(st["render_backends"]["raea"], False)
+                self.assertIs(st["external_renderers"]["raea"]["ready"], False)
+                self.assertIn("path_rejected", st["external_renderers"]["raea"])
 
     def test_license_gate_requires_literal_true_before_any_io(self) -> None:
         with (
@@ -1690,15 +1701,22 @@ class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
             self.assertEqual(timed.get("code"), "subprocess_timeout")
 
     def test_render_rejects_symlink_output_and_cross_process_lock_is_exclusive(self) -> None:
-        import fcntl
-
-        # Verify engine_lock holds a real OS-level exclusive flock
+        # Verify engine_lock holds a real OS-level exclusive lock
         locks_dir = self.shared_dir / "_locks"
         with self.backends_mod.engine_lock(locks_dir, "raea") as lock_path:
             fd2 = os.open(str(lock_path), os.O_RDWR)
             try:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd2, 0, os.SEEK_SET)
+                    with self.assertRaises(OSError):
+                        msvcrt.locking(fd2, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(fd2)
 
@@ -1721,6 +1739,15 @@ class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
             },
         )
         cid, _ = self._create_comp("Symlink Output Guard")
+
+        probe_link = self.root / "probe_sym_cap"
+        try:
+            os.symlink(str(raea_bin), probe_link)
+            probe_link.unlink(missing_ok=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                return
+            raise
 
         def symlink_writer(argv, **kwargs):
             out_path = Path(argv[argv.index("-o") + 1])
@@ -2051,6 +2078,16 @@ class TestAuditFixesV033(unittest.TestCase):
 
     def test_rms01_chained_symlink_tar_slip_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rms01_tar_") as td:
+            probe_target = Path(td) / "probe_t"
+            probe_target.write_text("ok", encoding="utf-8")
+            probe_link = Path(td) / "probe_l"
+            try:
+                os.symlink(probe_target, probe_link)
+                probe_link.unlink(missing_ok=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Unprivileged Windows lacks symlink privilege (WinError 1314)")
+                raise
             dest1 = Path(td) / "out1"
             # Attack 1: parent symlink chain a/b/c -> ../.. + a/b/c/escape -> ../../etc/passwd
             evil1 = self._build_tar_gz([

@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,16 +53,7 @@ def check_size(result):
 
 
 def _is_c_drive_path(raw, parts=()):
-    stripped = raw.strip()
-    if len(stripped) >= 2 and stripped[0] in ("c", "C") and stripped[1] == ":":
-        return True
-    if raw.startswith("/"):
-        norm_parts = tuple(seg for seg in re.sub(r"/+", "/", raw).split("/") if seg)
-        if len(norm_parts) >= 2 and norm_parts[0].lower() in {"mnt", "cygdrive"} and norm_parts[1].lower() == "c":
-            return True
-        if len(norm_parts) >= 1 and norm_parts[0].lower() == "c":
-            return True
-    return _backends._is_windows_c_mount(parts)
+    return _backends._is_windows_c_drive(raw, parts)
 
 
 def safe(path):
@@ -73,23 +65,40 @@ def safe(path):
     raw_p = Path(raw)
     if _is_c_drive_path(raw, raw_p.parts):
         raise Problem("C: drive paths are restricted", 400)
-    if raw.startswith("//"):
+    if raw.startswith("//") or (os.name == "nt" and raw.startswith("\\\\")):
         raise Problem("Unsafe path", 400)
     resolved = _backends.validate_safe_path(raw)
     if _is_c_drive_path(str(resolved), resolved.parts):
         raise Problem("C: drive paths are restricted", 400)
     real_resolved = Path(os.path.realpath(str(resolved)))
-    if real_resolved != resolved:
+    if os.name == "nt":
+        if os.path.normcase(str(real_resolved)) != os.path.normcase(str(resolved)):
+            raise Problem("Symbolic links are restricted", 400)
+    elif real_resolved != resolved:
         raise Problem("Symbolic links are restricted", 400)
     return resolved
 
 
+def _resolve_host_db(ctx):
+    raw_db = ctx.get("db_path")
+    if raw_db is None or raw_db == "":
+        return None
+    return safe(raw_db)
+
+
 def locations(ctx):
-    base = safe(ctx.get("state_root") or os.getenv("ROCKO_APP_STATE_ROOT") or APP)
+    host_db = _resolve_host_db(ctx)
+    base_raw = (
+        ctx.get("state_root")
+        or os.getenv("ROCKO_APP_STATE_ROOT")
+        or (host_db.parent.parent if host_db is not None else APP)
+    )
+    base = safe(base_raw)
     data_raw = (
         ctx.get("data_dir")
         or ctx.get("app_data_dir")
         or ctx.get("storage_dir")
+        or (host_db.parent if host_db is not None else None)
         or os.getenv("ROCKO_APP_DATA_DIR")
         or (base / "data")
     )
@@ -119,6 +128,63 @@ def locations(ctx):
     return safe(data / "motion_studio.sqlite3"), roots
 
 
+def _bump_host_state(host_db, motion_db_path, tool_name):
+    if host_db is None or host_db == motion_db_path or not host_db.is_file() or host_db.is_symlink():
+        return
+    hdb = sqlite3.connect(host_db.as_uri() + "?mode=rw", uri=True, timeout=30.0)
+    try:
+        hdb.execute("PRAGMA busy_timeout=30000")
+        has_tbl = hdb.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'"
+        ).fetchone()
+        if not has_tbl:
+            return
+        cols = {row[1] for row in hdb.execute("PRAGMA table_info(app_state)").fetchall()}
+        now_ns = time.time_ns()
+        hdb.execute("BEGIN IMMEDIATE")
+        row = hdb.execute("SELECT state_json FROM app_state WHERE id=1").fetchone()
+        if row is None:
+            st = {"motion": {"last": tool_name, "at_ns": now_ns}}
+            if "last_tool" in cols:
+                hdb.execute(
+                    "INSERT INTO app_state(id, state_json, state_revision, updated_at_ns, last_tool) "
+                    "VALUES (1, ?, 1, ?, ?)",
+                    (json.dumps(st), now_ns, tool_name),
+                )
+            else:
+                hdb.execute(
+                    "INSERT INTO app_state(id, state_json, state_revision, updated_at_ns) "
+                    "VALUES (1, ?, 1, ?)",
+                    (json.dumps(st), now_ns),
+                )
+        else:
+            try:
+                st = json.loads(row[0] or "{}")
+            except (ValueError, TypeError):
+                st = {}
+            if not isinstance(st, dict):
+                st = {}
+            st["motion"] = {"last": tool_name, "at_ns": now_ns}
+            if "last_tool" in cols:
+                hdb.execute(
+                    "UPDATE app_state SET state_json=?, state_revision=state_revision+1, "
+                    "updated_at_ns=?, last_tool=? WHERE id=1",
+                    (json.dumps(st), now_ns, tool_name),
+                )
+            else:
+                hdb.execute(
+                    "UPDATE app_state SET state_json=?, state_revision=state_revision+1, "
+                    "updated_at_ns=? WHERE id=1",
+                    (json.dumps(st), now_ns),
+                )
+        hdb.commit()
+    except sqlite3.Error:
+        if hdb.in_transaction:
+            hdb.rollback()
+    finally:
+        hdb.close()
+
+
 def contained(value, roots, base):
     if isinstance(value, bool) or not isinstance(value, (str, os.PathLike)):
         raise Problem("Unsafe path", 400)
@@ -128,10 +194,27 @@ def contained(value, roots, base):
     raw_p = Path(raw)
     if _is_c_drive_path(raw, raw_p.parts):
         raise Problem("C: drive paths are restricted", 400)
-    if raw.startswith("//") or any(c in raw for c in ("\\", ":", "\x00")):
-        raise Problem("Unsafe path", 400)
-    if any(seg == ".." for seg in raw.split("/")):
-        raise Problem("Path traversal is restricted", 400)
+    if os.name == "nt":
+        if raw.startswith("//") or raw.startswith("\\\\") or "\x00" in raw:
+            raise Problem("Unsafe path", 400)
+        colon_idx = raw.find(":")
+        if colon_idx != -1 and (
+            colon_idx != 1
+            or not raw[0].isascii()
+            or not raw[0].isalpha()
+            or raw[0].lower() == "c"
+            or ":" in raw[2:]
+            or len(raw) < 3
+            or raw[2] not in ("\\", "/")
+        ):
+            raise Problem("Unsafe path", 400)
+        if any(seg == ".." for seg in re.split(r"[/\\]", raw)):
+            raise Problem("Path traversal is restricted", 400)
+    else:
+        if raw.startswith("//") or any(c in raw for c in ("\\", ":", "\x00")):
+            raise Problem("Unsafe path", 400)
+        if any(seg == ".." for seg in raw.split("/")):
+            raise Problem("Path traversal is restricted", 400)
     if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in raw_p.parts):
         raise Problem("Restricted path", 400)
     candidate = raw_p if raw_p.is_absolute() else (Path(base) / raw_p)
@@ -305,6 +388,15 @@ def scan(a, roots):
     return c
 
 
+def _sync_shot_time_fields(shot, fps):
+    if "start_seconds" in shot:
+        shot["start_seconds"] = shot["start_frame"] / fps
+    if "duration" in shot:
+        shot["duration"] = shot["duration_frames"] / fps
+    if "duration_seconds" in shot:
+        shot["duration_seconds"] = shot["duration_frames"] / fps
+
+
 def edit_shot(c, a):
     shots = c["shots"]
     op = a.get("operation", a.get("action", "add"))
@@ -329,6 +421,7 @@ def edit_shot(c, a):
         cursor = 0
         for shot in shots:
             shot["start_frame"] = cursor
+            _sync_shot_time_fields(shot, c["fps"])
             cursor += shot["duration_frames"]
         if cursor > c["duration_frames"]:
             raise Problem("Reordered shots exceed timeline")
@@ -343,14 +436,6 @@ def edit_shot(c, a):
     if op not in ("add", "update"):
         raise Problem("Unknown shot operation")
     shot = {**(old or {}), **patch, "shot_id": sid}
-    if "start_frame" in patch:
-        start = patch["start_frame"]
-    elif "start_seconds" in patch:
-        start = round(number(patch["start_seconds"], 0, 3600) * c["fps"])
-    elif old is not None and "start_frame" in old:
-        start = old["start_frame"]
-    else:
-        start = 0
     if "duration_frames" in patch:
         duration = patch["duration_frames"]
     elif "duration_seconds" in patch:
@@ -361,6 +446,18 @@ def edit_shot(c, a):
         duration = old["duration_frames"]
     else:
         duration = round(number(min(3, c["duration_seconds"]), 0, 3600) * c["fps"])
+    if "start_frame" in patch:
+        start = patch["start_frame"]
+    elif "start_seconds" in patch:
+        start = round(number(patch["start_seconds"], 0, 3600) * c["fps"])
+    elif old is not None and "start_frame" in old:
+        start = old["start_frame"]
+    else:
+        tail = max((s["start_frame"] + s["duration_frames"] for s in shots), default=0)
+        if type(duration) == int and duration >= 1:
+            start = max(0, min(tail, c["duration_frames"] - duration))
+        else:
+            start = max(0, min(tail, c["duration_frames"]))
     if (
         type(start) != int
         or type(duration) != int
@@ -370,10 +467,7 @@ def edit_shot(c, a):
     ):
         raise Problem("Shot exceeds composition bounds")
     shot.update(start_frame=start, duration_frames=duration)
-    if "duration" in shot:
-        shot["duration"] = duration / c["fps"]
-    if "duration_seconds" in shot:
-        shot["duration_seconds"] = duration / c["fps"]
+    _sync_shot_time_fields(shot, c["fps"])
     if "nodes" in shot and isinstance(shot["nodes"], list):
         shot["nodes"] = [({"label": x} if isinstance(x, str) else x) for x in shot["nodes"]]
     for field in ("layers", "keyframes", "nodes"):
@@ -401,14 +495,31 @@ def attach(c, a):
     if a.get("snap_cuts") and frames:
         from bisect import bisect_left
 
-        for shot in c["shots"]:
+        ordered = [s for _, s in sorted(enumerate(c["shots"]), key=lambda item: (item[1]["start_frame"], item[0]))]
+        prev = None
+        for shot in ordered:
             start = shot["start_frame"]
+            end = start + shot["duration_frames"]
             pos = bisect_left(frames, start)
             nearby = frames[max(0, pos - 1) : pos + 1]
             snapped = min(nearby, key=lambda f: (abs(f - start), f))
-            end = start + shot["duration_frames"]
+            if prev is not None and snapped <= prev["start_frame"]:
+                valid_nearby = [f for f in nearby if prev["start_frame"] < f < end]
+                snapped = min(valid_nearby, key=lambda f: (abs(f - start), f)) if valid_nearby else start
             if snapped < end:
-                shot.update(start_frame=snapped, duration_frames=end - snapped)
+                if prev is not None:
+                    prev_end = prev["start_frame"] + prev["duration_frames"]
+                    if snapped < prev_end:
+                        new_prev_dur = snapped - prev["start_frame"]
+                        if new_prev_dur >= 1:
+                            prev["duration_frames"] = new_prev_dur
+                            _sync_shot_time_fields(prev, c["fps"])
+                        else:
+                            snapped = start
+                if snapped < end:
+                    shot.update(start_frame=snapped, duration_frames=end - snapped)
+                    _sync_shot_time_fields(shot, c["fps"])
+            prev = shot
     c["bpm"] = bpm
     c["beat_cues"] = [dict(frame=f, time_seconds=f / c["fps"]) for f in frames]
 
@@ -641,6 +752,7 @@ def dispatch(tool, a, ctx):
     if len(encoded(a)) > 64000:
         raise Problem("Arguments exceed size limit", 413)
     path, roots = locations(ctx)
+    host_db = _resolve_host_db(ctx)
     data_dir = path.parent
 
     if tool == "backend_install":
@@ -687,6 +799,7 @@ def dispatch(tool, a, ctx):
             timeout_seconds=a.get("timeout_seconds"),
         )
 
+    result = None
     with database(path, tool in EDIT) as db:
         if tool == "runtime_status":
             health = db.execute("PRAGMA quick_check(1)").fetchone()[0] if db else "uninitialized"
@@ -733,47 +846,54 @@ def dispatch(tool, a, ctx):
                 c["brand_kit"] = brand(json.loads(row[0]), roots)
             check_size(response(c))
             db.execute("INSERT INTO compositions VALUES (?,?)", (c["composition_id"], encoded(c).decode()))
-            return response(c)
-        if tool == "brand_kit_save":
+            result = response(c)
+        elif tool == "brand_kit_save" and not a.get("composition_id"):
             kit = brand(a.get("brand_kit"), roots)
             name = label(a.get("name") or kit.get("name") or "Default")
             db.execute("INSERT OR REPLACE INTO brands VALUES (?,?)", (name, encoded(kit).decode()))
-            if not a.get("composition_id"):
-                return check_size(dict(name=name, brand_kit=kit))
-        cid = a.get("composition_id")
-        if not isinstance(cid, str) or not cid.strip():
-            raise Problem("Invalid composition_id", 400)
-        row = db.execute("SELECT body FROM compositions WHERE id=?", (cid,)).fetchone() if db else None
-        if not row:
-            raise Problem("Composition not found", 404)
-        c = json.loads(row[0])
-        if tool == "composition_get":
-            return response(c)
-        if tool == "preflight":
-            return {**preflight(c, roots, data_dir), "revision": c["revision"]}
-        if tool == "shot_edit" and "expected_revision" not in a:
-            raise Problem("expected_revision required")
-        if "expected_revision" in a and (
-            type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]
-        ):
-            raise Problem("Revision conflict", 409, current_revision=c["revision"])
-        sha = hashlib.sha256(encoded(c)).hexdigest()
-        if "expected_sha256" in a and a["expected_sha256"] != sha:
-            raise Problem("Composition hash conflict", 409, current_sha256=sha)
-        if tool in EXPORT:
-            return {**export(tool, c, a, roots, data_dir), "revision": c["revision"]}
-        if tool == "shot_edit":
-            edit_shot(c, a)
-        elif tool == "beat_sync_attach":
-            attach(c, a)
+            result = check_size(dict(name=name, brand_kit=kit))
         else:
-            c["brand_kit"] = kit
-        # Reject unsafe linked paths before committing edits.
-        preflight(c, roots, data_dir)
-        c["revision"] += 1
-        result = check_size(response(c))
-        db.execute("UPDATE compositions SET body=? WHERE id=?", (encoded(c).decode(), cid))
-        return result
+            kit = None
+            if tool == "brand_kit_save":
+                kit = brand(a.get("brand_kit"), roots)
+                name = label(a.get("name") or kit.get("name") or "Default")
+                db.execute("INSERT OR REPLACE INTO brands VALUES (?,?)", (name, encoded(kit).decode()))
+            cid = a.get("composition_id")
+            if not isinstance(cid, str) or not cid.strip():
+                raise Problem("Invalid composition_id", 400)
+            row = db.execute("SELECT body FROM compositions WHERE id=?", (cid,)).fetchone() if db else None
+            if not row:
+                raise Problem("Composition not found", 404)
+            c = json.loads(row[0])
+            if tool == "composition_get":
+                return response(c)
+            if tool == "preflight":
+                return {**preflight(c, roots, data_dir), "revision": c["revision"]}
+            if tool == "shot_edit" and "expected_revision" not in a:
+                raise Problem("expected_revision required")
+            if "expected_revision" in a and (
+                type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]
+            ):
+                raise Problem("Revision conflict", 409, current_revision=c["revision"])
+            sha = hashlib.sha256(encoded(c)).hexdigest()
+            if "expected_sha256" in a and a["expected_sha256"] != sha:
+                raise Problem("Composition hash conflict", 409, current_sha256=sha)
+            if tool in EXPORT:
+                return {**export(tool, c, a, roots, data_dir), "revision": c["revision"]}
+            if tool == "shot_edit":
+                edit_shot(c, a)
+            elif tool == "beat_sync_attach":
+                attach(c, a)
+            else:
+                c["brand_kit"] = kit
+            # Reject unsafe linked paths before committing edits.
+            preflight(c, roots, data_dir)
+            c["revision"] += 1
+            result = check_size(response(c))
+            db.execute("UPDATE compositions SET body=? WHERE id=?", (encoded(c).decode(), cid))
+    if tool in EDIT:
+        _bump_host_state(host_db, path, tool)
+    return result
 
 
 def invoke(tool: str, arguments: dict, context: dict | None = None) -> dict:

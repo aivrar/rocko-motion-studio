@@ -249,7 +249,7 @@ function normalizeShot(raw, index, fps = 60) {
   const durationFromFrames = Number.isFinite(framesNum) && framesNum > 0 && fps > 0
     ? Math.round((framesNum / fps) * 1000) / 1000
     : null;
-  return {
+  const out = {
     shot_id: String(raw.shot_id || raw.id || base.shot_id),
     recipe: String(raw.recipe || raw.type || base.recipe),
     title: String(raw.title || raw.name || base.title),
@@ -276,6 +276,10 @@ function normalizeShot(raw, index, fps = 60) {
       }))
       : base.keyframes,
   };
+  if (Number.isInteger(raw.start_frame) && raw.start_frame >= 0) {
+    out.start_frame = raw.start_frame;
+  }
+  return out;
 }
 
 function serializeBrandKitForBackend(brandKit) {
@@ -1484,8 +1488,32 @@ async function handleSaveShot(evt) {
   }
 }
 
+function computeNextShotStartFrame(existingShots, newDurationSec) {
+  const fps = Number(state.composition.fps) === 30 ? 30 : 60;
+  const compDurationFrames = Math.max(
+    1,
+    Math.round((Number(state.composition.duration_sec) || 30) * fps)
+  );
+  const durFrames = Math.max(1, Math.round((Number(newDurationSec) || 3) * fps));
+  let cursor = 0;
+  let maxEnd = 0;
+  for (const s of existingShots || []) {
+    const sDur = Number.isInteger(s.duration_frames) && s.duration_frames >= 1
+      ? s.duration_frames
+      : Math.max(1, Math.round((Number(s.duration) || 3) * fps));
+    const sStart = Number.isInteger(s.start_frame) && s.start_frame >= 0
+      ? s.start_frame
+      : cursor;
+    const sEnd = sStart + sDur;
+    if (sEnd > maxEnd) maxEnd = sEnd;
+    cursor = Math.max(cursor + sDur, sEnd);
+  }
+  return Math.max(0, Math.min(maxEnd, compDurationFrames - durFrames));
+}
+
 async function handleAddRecipeShot(recipeId) {
   const newShot = createShotFromRecipe(recipeId, state.composition.shots.length + 1);
+  newShot.start_frame = computeNextShotStartFrame(state.composition.shots, newShot.duration);
   state.composition.shots.push(newShot);
   state.selectedShotId = newShot.shot_id;
 
@@ -1529,6 +1557,7 @@ async function handleDuplicateShot() {
     ...shot,
     shot_id: `shot_copy_${Date.now().toString(36)}`,
     title: `${shot.title} Copy`,
+    start_frame: computeNextShotStartFrame(state.composition.shots, shot.duration),
     nodes: [...(shot.nodes || [])],
     camera: { ...(shot.camera || {}) },
     keyframes: (shot.keyframes || []).map((k, i) => ({ ...k, id: `kf_copy_${Date.now().toString(36)}_${i}` })),
@@ -1995,7 +2024,7 @@ async function handleRuntimeProbe() {
         mode: 'offline_preview',
         tool: 'runtime_status',
         app_id: APP_ID,
-        version: '0.3.3',
+        version: '0.3.5',
         note: 'Host bridge not connected; read-only engine probes run via host.',
       });
     }

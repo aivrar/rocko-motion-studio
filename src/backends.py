@@ -13,6 +13,7 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows host fallback
     fcntl = None  # type: ignore[assignment]
+import ctypes
 import hashlib
 import hmac
 import io
@@ -34,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-APP_VERSION = "0.3.4"
+APP_VERSION = "0.3.5"
 RECEIPT_FILENAME = "install.json"
 RECEIPT_SCHEMA_VERSION = 1
 
@@ -192,23 +193,72 @@ def _is_windows_c_mount(parts: tuple[str, ...]) -> bool:
     )
 
 
+def _is_windows_c_drive(raw: str, parts: tuple[str, ...] = ()) -> bool:
+    stripped = raw.strip()
+    norm = stripped.replace("\\", "/")
+    if len(stripped) >= 2 and stripped[0] in ("c", "C") and stripped[1] == ":":
+        return True
+    low_norm = norm.lower()
+    if low_norm.startswith("//?/c:") or low_norm.startswith("//./c:"):
+        return True
+    if norm.startswith("/"):
+        norm_parts = tuple(seg for seg in re.sub(r"/+", "/", norm).split("/") if seg)
+        if len(norm_parts) >= 2 and norm_parts[0].lower() in {"mnt", "cygdrive"} and norm_parts[1].lower() == "c":
+            return True
+        if len(norm_parts) >= 1 and norm_parts[0].lower() == "c":
+            return True
+    if parts:
+        if _is_windows_c_mount(parts):
+            return True
+        if parts[0].lower().startswith("c:"):
+            return True
+    return False
+
+
 def validate_safe_path(path: str | os.PathLike[str]) -> Path:
-    """Validate path against Windows drives, /mnt/c, traversal, restricted segments, and symlinks."""
+    """Validate path against C:/mnt/c, traversal, restricted segments, and symlinks."""
     if isinstance(path, bool) or not isinstance(path, (str, os.PathLike)):
         raise Problem("Unsafe path", 400)
     value = os.fspath(path)
-    if not isinstance(value, str) or not value or any(c in value for c in ("\\", ":", "\x00")):
+    if (
+        not isinstance(value, str)
+        or not value
+        or not value.strip()
+        or "\x00" in value
+        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+    ):
         raise Problem("Unsafe path", 400)
-    raw_segments = value.split("/")
+    if _is_windows_c_drive(value):
+        raise Problem("C: drive paths are restricted", 400)
+    if os.name == "nt":
+        if value.startswith("//") or value.startswith("\\\\"):
+            raise Problem("Unsafe path", 400)
+        colon_idx = value.find(":")
+        if colon_idx != -1:
+            if (
+                colon_idx != 1
+                or not value[0].isascii()
+                or not value[0].isalpha()
+                or value[0].lower() == "c"
+                or ":" in value[2:]
+                or len(value) < 3
+                or value[2] not in ("\\", "/")
+            ):
+                raise Problem("Unsafe path", 400)
+        raw_segments = re.split(r"[/\\]", value)
+    else:
+        if value.startswith("//") or any(c in value for c in ("\\", ":", "\x00")):
+            raise Problem("Unsafe path", 400)
+        raw_segments = value.split("/")
     if any(seg == ".." for seg in raw_segments):
         raise Problem("Path traversal is restricted", 400)
     p = Path(value)
-    if _is_windows_c_mount(p.parts):
+    if _is_windows_c_drive(value, p.parts):
         raise Problem("C: drive paths are restricted", 400)
     if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in p.parts):
         raise Problem("Restricted path", 400)
     abs_p = p.absolute()
-    if _is_windows_c_mount(abs_p.parts):
+    if _is_windows_c_drive(str(abs_p), abs_p.parts):
         raise Problem("C: drive paths are restricted", 400)
     if any(x.startswith(".") or x.lower() in {"credentials", "secrets"} for x in abs_p.parts):
         raise Problem("Restricted path", 400)
@@ -289,6 +339,78 @@ def safe_which(command: str) -> tuple[bool, Path | None, str | None]:
     return True, safe_path, None
 
 
+def _pid_is_alive(pid: int | None) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == STILL_ACTIVE
+                return False
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    proc_stat = Path(f"/proc/{pid}/stat")
+    if proc_stat.is_file():
+        try:
+            stat_txt = proc_stat.read_text(encoding="utf-8", errors="replace")
+            after = stat_txt.rsplit(")", 1)[1].strip()
+            state_char = after.split()[0] if after else ""
+            if state_char in ("Z", "X", "x"):
+                return False
+        except (OSError, IndexError):
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _try_lock_fd_nonblocking(fd: int) -> bool:
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        except OSError:
+            return False
+    import msvcrt
+
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock_fd(fd: int) -> None:
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        else:
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
 @contextmanager
 def engine_lock(locks_dir: Path, backend: str):
     """Acquire an exclusive per-engine cross-process file lock."""
@@ -296,25 +418,137 @@ def engine_lock(locks_dir: Path, backend: str):
     safe_locks.mkdir(parents=True, exist_ok=True)
     lock_path = validate_safe_path(safe_locks / f"{backend}.lock")
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                yield lock_path
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            locked = True
         else:  # pragma: no cover - Windows host fallback
-            import msvcrt
-
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-            try:
-                yield lock_path
-            finally:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            deadline = time.monotonic() + 60.0
+            while not _try_lock_fd_nonblocking(fd):
+                if time.monotonic() >= deadline:
+                    raise Problem(
+                        f"Timed out waiting for lock on backend '{backend}'",
+                        409,
+                        code="backend_lock_timeout",
+                    )
+                time.sleep(0.02)
+            locked = True
+        yield lock_path
     finally:
+        if locked:
+            _unlock_fd(fd)
         os.close(fd)
+
+
+@contextmanager
+def active_render_lock(locks_dir: Path, backend: str, job_id: str):
+    """Hold an active-run lockfile so backend_remove/reinstall cannot delete a runtime mid-render."""
+    safe_locks = validate_safe_path(locks_dir)
+    safe_locks.mkdir(parents=True, exist_ok=True)
+    safe_job = re.sub(r"[^A-Za-z0-9_-]", "_", str(job_id))[:80] or uuid.uuid4().hex[:12]
+    run_lock_path = validate_safe_path(safe_locks / f"{backend}.render.{safe_job}.lock")
+    fd: int | None = None
+    locked = False
+    try:
+        with engine_lock(safe_locks, backend):
+            fd = os.open(str(run_lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            if not _try_lock_fd_nonblocking(fd):
+                raise Problem(
+                    f"Active render lock collision for '{backend}'",
+                    409,
+                    code="backend_in_use",
+                    error_code="backend_in_use",
+                    backend=backend,
+                )
+            locked = True
+            payload = json.dumps(
+                {
+                    "backend": backend,
+                    "job_id": safe_job,
+                    "pid": os.getpid(),
+                    "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, payload)
+        yield run_lock_path
+    finally:
+        if fd is not None:
+            if locked:
+                _unlock_fd(fd)
+            os.close(fd)
+        try:
+            run_lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _assert_no_active_renders(locks_dir: Path, backend: str) -> None:
+    """Reject runtime removal/overwrite with 409 if any live render holds an active-run lock."""
+    safe_locks = validate_safe_path(locks_dir)
+    if not safe_locks.is_dir():
+        return
+    prefix = f"{backend}.render."
+    for entry in sorted(safe_locks.iterdir()):
+        if not entry.name.startswith(prefix) or not entry.name.endswith(".lock"):
+            continue
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        fd: int | None = None
+        acquired = False
+        stale_pid: int | None = None
+        try:
+            fd = os.open(str(entry), os.O_RDWR)
+            acquired = _try_lock_fd_nonblocking(fd)
+            if not acquired:
+                raise Problem(
+                    f"Cannot modify or remove '{backend}' while an active render job is running.",
+                    status=409,
+                    code="backend_in_use",
+                    error_code="backend_in_use",
+                    backend=backend,
+                )
+            os.lseek(fd, 0, os.SEEK_SET)
+            raw = os.read(fd, 4096)
+            try:
+                meta = json.loads(raw.decode("utf-8")) if raw else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                meta = {}
+            pid_val = meta.get("pid") if isinstance(meta, dict) else None
+            if isinstance(pid_val, int) and not isinstance(pid_val, bool) and pid_val > 0:
+                stale_pid = pid_val
+        except FileNotFoundError:
+            continue
+        except Problem:
+            raise
+        except OSError:
+            raise Problem(
+                f"Cannot modify or remove '{backend}' while an active render job is running.",
+                status=409,
+                code="backend_in_use",
+                error_code="backend_in_use",
+                backend=backend,
+            )
+        finally:
+            if fd is not None:
+                if acquired:
+                    _unlock_fd(fd)
+                os.close(fd)
+        if stale_pid is not None and _pid_is_alive(stale_pid):
+            raise Problem(
+                f"Cannot modify or remove '{backend}' while an active render job (pid {stale_pid}) is running.",
+                status=409,
+                code="backend_in_use",
+                error_code="backend_in_use",
+                backend=backend,
+            )
+        try:
+            entry.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _atomic_write_bytes(dest: Path, payload: bytes) -> Path:
@@ -505,7 +739,12 @@ def discover_all_engines(data_dir: Path) -> tuple[dict[str, bool], dict[str, dic
     return render_backends, detailed
 
 
+_DEFAULT_URLOPEN = urllib.request.urlopen
+
+
 def _validate_download_url(url: str) -> str:
+    if not isinstance(url, str) or not url.strip() or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        raise Problem("Only HTTPS download URLs are permitted", 400, code="unsafe_download_url")
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https":
         raise Problem("Only HTTPS download URLs are permitted", 400, code="unsafe_download_url")
@@ -519,6 +758,23 @@ def _validate_download_url(url: str) -> str:
     return url
 
 
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect target against ALLOWED_DOWNLOAD_HOSTS before fetching."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target_url = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            _validate_download_url(target_url)
+        except Exception:
+            if fp is not None:
+                try:
+                    fp.close()
+                except OSError:
+                    pass
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target_url)
+
+
 def _http_get_bytes(url: str, *, max_bytes: int, accept: str = "application/octet-stream") -> bytes:
     _validate_download_url(url)
     req = urllib.request.Request(
@@ -530,7 +786,12 @@ def _http_get_bytes(url: str, *, max_bytes: int, accept: str = "application/octe
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+        if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+            cm = urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS)
+        else:
+            opener = urllib.request.build_opener(_ValidatedRedirectHandler())
+            cm = opener.open(req, timeout=HTTP_TIMEOUT_SECONDS)
+        with cm as resp:
             final_url = resp.geturl() if hasattr(resp, "geturl") else url
             if isinstance(final_url, str) and final_url:
                 _validate_download_url(final_url)
@@ -1008,12 +1269,13 @@ def run_bounded(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     timeout: int = DEFAULT_RENDER_TIMEOUT,
+    allow_host_python: bool = False,
 ) -> dict[str, Any]:
     """Execute an argv subprocess directly without a shell and with bounded timeout/logs."""
     if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x for x in argv):
         raise Problem("Invalid subprocess command", 400)
     cmd0 = argv[0]
-    if "/" in cmd0 or "\\" in cmd0 or ":" in cmd0:
+    if not allow_host_python and ("/" in cmd0 or "\\" in cmd0 or ":" in cmd0):
         validate_safe_path(cmd0)
     if cwd is not None:
         validate_safe_path(cwd)
@@ -1061,14 +1323,37 @@ def run_bounded(
 
 
 def _resolve_host_python_for_venv() -> str:
-    """Resolve current Python interpreter path off C: for creating isolated venvs."""
+    """Resolve current Python interpreter path for creating isolated venvs."""
     candidate = Path(sys.executable).resolve()
     val = os.fspath(candidate)
-    if not val or any(c in val for c in ("\\", ":", "\x00")) or _is_windows_c_mount(candidate.parts):
-        raise Problem("Host Python interpreter path is restricted", 500)
+    if os.name == "nt":
+        if not val or "\x00" in val or any(seg == ".." for seg in re.split(r"[/\\]", val)):
+            raise Problem("Host Python interpreter path is restricted", 500)
+    else:
+        if not val or any(c in val for c in ("\\", ":", "\x00")) or _is_windows_c_mount(candidate.parts):
+            raise Problem("Host Python interpreter path is restricted", 500)
     if not candidate.is_file():
         raise Problem("Host Python interpreter not found", 500)
     return str(candidate)
+
+
+def _resolve_venv_python(venv_dir: Path) -> Path:
+    """Locate the isolated virtualenv Python interpreter across POSIX (bin/python) and Windows (Scripts/python.exe)."""
+    safe_venv = validate_safe_path(venv_dir)
+    candidates = (
+        (safe_venv / "Scripts" / "python.exe", safe_venv / "bin" / "python")
+        if os.name == "nt"
+        else (safe_venv / "bin" / "python", safe_venv / "Scripts" / "python.exe")
+    )
+    for cand in candidates:
+        safe_cand = validate_safe_path(cand)
+        if safe_cand.is_file():
+            return safe_cand
+    raise Problem(
+        f"Virtualenv Python executable missing under {safe_venv}",
+        500,
+        code="venv_python_missing",
+    )
 
 
 def _locate_extracted_binary(extracted_files: list[Path], binary_name: str) -> Path:
@@ -1449,6 +1734,7 @@ def _install_git_venv(
                 cwd=install_root,
                 env=pip_env,
                 timeout=min(120, timeout),
+                allow_host_python=True,
             )
             if venv_res["returncode"] != 0:
                 raise Problem(
@@ -1459,13 +1745,7 @@ def _install_git_venv(
                     stderr=venv_res["stderr"],
                 )
 
-            venv_python = validate_safe_path(venv_dir / "bin" / "python")
-            if not venv_python.is_file():
-                raise Problem(
-                    f"Virtualenv Python executable missing at {venv_python}",
-                    500,
-                    code="venv_python_missing",
-                )
+            venv_python = _resolve_venv_python(venv_dir)
 
             if backend == "ashen_core":
                 pip_deps = list(meta.get("pip_packages", ()))
@@ -1604,7 +1884,15 @@ def _install_git_venv(
 
                 smoke_env = dict(os.environ)
                 smoke_env["PYTHONPATH"] = str(final_repo)
-                candidate_cli = venv_dir / "bin" / "openmontage"
+                cli_candidates = (
+                    (venv_dir / "Scripts" / "openmontage.exe", venv_dir / "bin" / "openmontage")
+                    if os.name == "nt"
+                    else (venv_dir / "bin" / "openmontage", venv_dir / "Scripts" / "openmontage.exe")
+                )
+                candidate_cli = next(
+                    (c for c in cli_candidates if c.is_file() and not c.is_symlink()),
+                    venv_dir / "bin" / "openmontage",
+                )
                 cli_path = None
                 cli_help = ""
                 smoke = None
@@ -1780,6 +2068,8 @@ def install_backend(
                 out["sha256"] = existing["asset_sha256"]
             return out
 
+        _assert_no_active_renders(locks_dir, backend)
+
         if meta["install_kind"] == "github_release_tar_gz":
             receipt = _install_release_binary(backend, meta, install_root, timeout)
         else:
@@ -1826,6 +2116,7 @@ def remove_backend(backend: str, *, data_dir: Path) -> dict[str, Any]:
     expected_parent = install_root.parent
 
     with engine_lock(locks_dir, backend):
+        _assert_no_active_renders(locks_dir, backend)
         receipt = _read_verified_receipt(install_root, backend)
         if receipt is None:
             if install_root.exists():
@@ -2159,7 +2450,10 @@ def main():
     bg = _hex_to_rgb01(palette[0] if len(palette) > 0 else None, (0.04, 0.06, 0.12))
     fg = _hex_to_rgb01(palette[1] if len(palette) > 1 else None, (0.22, 0.74, 0.97))
 
-    ctx = moderngl.create_standalone_context()
+    try:
+        ctx = moderngl.create_standalone_context(backend="egl")
+    except Exception:
+        ctx = moderngl.create_standalone_context()
     try:
         ctx.enable(moderngl.DEPTH_TEST)
         prog = ctx.program(
@@ -2484,11 +2778,52 @@ def execute_render(
             license=meta["license"],
         )
 
+    _, locks_dir = backend_install_root(backend, data_dir)
+    job_id = f"{backend}-{uuid.uuid4().hex[:12]}"
+    with active_render_lock(locks_dir, backend, job_id):
+        return _execute_render_locked(
+            composition,
+            backend=backend,
+            meta=meta,
+            data_dir=data_dir,
+            job_id=job_id,
+            safe_output_name=safe_output_name,
+            tsx_source=tsx_source,
+            run_check=run_check,
+            selected_quality=selected_quality,
+            timeout=timeout,
+        )
+
+
+def _execute_render_locked(
+    composition: dict[str, Any],
+    *,
+    backend: str,
+    meta: dict[str, Any],
+    data_dir: Path,
+    job_id: str,
+    safe_output_name: str,
+    tsx_source: str | None,
+    run_check: bool,
+    selected_quality: str,
+    timeout: int,
+) -> dict[str, Any]:
+    status = discover_backend(backend, data_dir)
+    if not status["ready"] or not status.get("installed_path"):
+        raise Problem(
+            f"Backend '{backend}' is not installed. Run backend_install(backend='{backend}', accept_license=true) first.",
+            status=412,
+            code="backend_not_installed",
+            error_code="backend_not_installed",
+            backend=backend,
+            upstream_url=meta["upstream_url"],
+            license=meta["license"],
+        )
+
     entry_path = validate_safe_path(status["installed_path"])
     if not entry_path.is_file():
         raise Problem(f"Installed entrypoint for '{backend}' is missing or not a file", 500, code="entrypoint_missing")
 
-    job_id = f"{backend}-{uuid.uuid4().hex[:12]}"
     renders_root = validate_safe_path(validate_safe_path(data_dir) / "renders")
     job_dir = validate_safe_path(renders_root / job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
