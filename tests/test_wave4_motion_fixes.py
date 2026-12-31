@@ -552,13 +552,13 @@ class TestWave4MotionFixes(unittest.TestCase):
         self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
     # ------------------------------------------------------------------
-    # Version & schema budget contract (0.3.6, <= 32 output_schema properties)
+    # Version & schema budget contract (0.3.7, <= 32 output_schema properties)
     # ------------------------------------------------------------------
     def test_version_035_and_output_schema_budget(self) -> None:
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.6")
-        self.assertEqual(self.backends_mod.APP_VERSION, "0.3.6")
-        self.assertIn("m['version'] == '0.3.6'", CI_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], "0.3.7")
+        self.assertEqual(self.backends_mod.APP_VERSION, "0.3.7")
+        self.assertIn("m['version'] == '0.3.7'", CI_PATH.read_text(encoding="utf-8"))
         for tool in manifest["tools"]:
             out_props = tool["output_schema"].get("properties") or {}
             self.assertLessEqual(
@@ -566,6 +566,171 @@ class TestWave4MotionFixes(unittest.TestCase):
                 32,
                 f"Tool {tool['name']} output_schema exceeds 32 properties ({len(out_props)})",
             )
+
+    # ------------------------------------------------------------------
+    # Wave 10 regressions: Opus R3-#1, W10-A BUG-3, Opus R3-#14
+    # ------------------------------------------------------------------
+    def test_wave10_pacing_audit_static_hold_respects_narration_and_srt_floor(self) -> None:
+        cr = self.main_mod.invoke(
+            "composition_create",
+            {"name": "Pacing Floor Test", "fps": 30, "duration_seconds": 36},
+            self._ctx(),
+        )
+        self.assertTrue(cr["ok"], cr)
+        cid, rev = cr["composition_id"], cr["revision"]
+
+        # Shot 1: 12s static hold with 20 words (100 WPM <= 0.8*150) -> floor=8.0s > max_static_hold-0.5 (6.5s)
+        s1 = self.main_mod.invoke(
+            "shot_edit",
+            {
+                "composition_id": cid,
+                "expected_revision": rev,
+                "operation": "add",
+                "shot": {
+                    "shot_id": "s_narration_floor",
+                    "title": "Narration Floor",
+                    "start_frame": 0,
+                    "duration_frames": 360,
+                    "duration": 12.0,
+                    "camera": {"zoom_from": 1.0, "zoom_to": 1.0},
+                    "narration": " ".join(f"word{i}" for i in range(20)),
+                },
+            },
+            self._ctx(),
+        )
+        self.assertTrue(s1["ok"], s1)
+
+        # Shot 2: 10s static hold with SRT cue ending at 22.0s (full 10s) -> trim_target >= s_dur -> add_visual_beat!
+        s2 = self.main_mod.invoke(
+            "shot_edit",
+            {
+                "composition_id": cid,
+                "expected_revision": s1["revision"],
+                "operation": "add",
+                "shot": {
+                    "shot_id": "s_srt_floor",
+                    "title": "SRT Floor",
+                    "start_frame": 360,
+                    "duration_frames": 300,
+                    "duration": 10.0,
+                    "camera": {"zoom_from": 1.0, "zoom_to": 1.0},
+                    "narration": "short cue",
+                },
+            },
+            self._ctx(),
+        )
+        self.assertTrue(s2["ok"], s2)
+
+        # Shot 3: 10s silent static hold -> trims cleanly to 6.5s
+        s3 = self.main_mod.invoke(
+            "shot_edit",
+            {
+                "composition_id": cid,
+                "expected_revision": s2["revision"],
+                "operation": "add",
+                "shot": {
+                    "shot_id": "s_silent",
+                    "title": "",
+                    "start_frame": 660,
+                    "duration_frames": 300,
+                    "duration": 10.0,
+                    "camera": {"zoom_from": 1.0, "zoom_to": 1.0},
+                    "narration": "",
+                },
+            },
+            self._ctx(),
+        )
+        self.assertTrue(s3["ok"], s3)
+
+        srt = (
+            "1\n"
+            "00:00:12,000 --> 00:00:22,000\n"
+            "Steady pause with sustained audio cue.\n"
+        )
+        audit = self.main_mod.invoke(
+            "pacing_audit",
+            {
+                "composition_id": cid,
+                "srt_text": srt,
+                "max_static_hold_seconds": 7.0,
+                "target_wpm": 150.0,
+            },
+            self._ctx(),
+        )
+        self.assertTrue(audit["ok"], audit)
+        adjs = {a["shot_id"]: a for a in audit["adjustments"]}
+
+        # Shot 1 trims to floor=8.0s (NOT 6.5s which would rush WPM above target_wpm!)
+        self.assertEqual(adjs["s_narration_floor"]["action"], "trim_or_animate")
+        self.assertEqual(adjs["s_narration_floor"]["suggested_duration_seconds"], 8.0)
+
+        # Shot 2 cannot trim below cue end (10.0s >= 10.0s) -> add_visual_beat, duration unchanged!
+        self.assertEqual(adjs["s_srt_floor"]["action"], "add_visual_beat")
+        self.assertEqual(adjs["s_srt_floor"]["suggested_duration_seconds"], 10.0)
+
+        # Shot 3 silent -> trims cleanly to 6.5s
+        self.assertEqual(adjs["s_silent"]["action"], "trim_or_animate")
+        self.assertEqual(adjs["s_silent"]["suggested_duration_seconds"], 6.5)
+
+        # Verify UI ui/app.js local pacing audit mirrors the exact floor & add_visual_beat contract
+        app_js = UI_APP_JS.read_text(encoding="utf-8")
+        self.assertIn("const lastCueEnd =", app_js)
+        self.assertIn("const trimTarget =", app_js)
+        self.assertIn("action = action || 'add_visual_beat';", app_js)
+
+    def test_wave10_locations_derives_ar_state_root_and_parent_workspaces_for_brag_from_repo(self) -> None:
+        # Real host layout: <AR_STATE_ROOT>/apps/rocko-motion-studio/data/app.sqlite3
+        state_root = self.root / "ar_state"
+        app_data = state_root / "apps" / "rocko-motion-studio" / "data"
+        app_data.mkdir(parents=True, exist_ok=True)
+        host_db = app_data / "app.sqlite3"
+        ws_repo = state_root / "workspaces" / "demo-project"
+        ws_repo.mkdir(parents=True, exist_ok=True)
+        (ws_repo / "README.md").write_text("# Demo Project\nShip crisp motion reels.\n", encoding="utf-8")
+
+        outside_repo = self.root / "outside_untrusted" / "repo"
+        outside_repo.mkdir(parents=True, exist_ok=True)
+        (outside_repo / "README.md").write_text("# Untrusted\n", encoding="utf-8")
+
+        # 1) Derived via data.parent.parent.parent / "workspaces" (host passes ONLY db_path)
+        live_ctx = {"app_id": "rocko-motion-studio", "db_path": str(host_db), "read_only": False}
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AR_STATE_ROOT", None)
+            ok_res = self.main_mod.invoke("brag_from_repo", {"repo_path": str(ws_repo)}, live_ctx)
+            self.assertTrue(ok_res["ok"], ok_res)
+
+            # Arbitrary outside path remains blocked
+            bad_res = self.main_mod.invoke("brag_from_repo", {"repo_path": str(outside_repo)}, live_ctx)
+            self.assertFalse(bad_res["ok"])
+            self.assertIn(bad_res["status"], (400, 403))
+
+        # 2) Derived via AR_STATE_ROOT env var when data dir is separate
+        env_state = self.root / "env_ar_state"
+        env_repo = env_state / "workspaces" / "env-project"
+        env_repo.mkdir(parents=True, exist_ok=True)
+        (env_repo / "README.md").write_text("# Env Project\nPowered by AR_STATE_ROOT.\n", encoding="utf-8")
+        other_data = self.root / "isolated_data"
+        other_data.mkdir(parents=True, exist_ok=True)
+        env_ctx = {"data_dir": str(other_data), "state_root": str(other_data), "read_only": False}
+        with patch.dict(os.environ, {"AR_STATE_ROOT": str(env_state)}, clear=False):
+            ok_env = self.main_mod.invoke("brag_from_repo", {"repo_path": str(env_repo)}, env_ctx)
+            self.assertTrue(ok_env["ok"], ok_env)
+            bad_env = self.main_mod.invoke("brag_from_repo", {"repo_path": str(outside_repo)}, env_ctx)
+            self.assertFalse(bad_env["ok"])
+
+    def test_wave10_index_html_strict_csp_and_zero_inline_code(self) -> None:
+        html = (APP_ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('http-equiv="Content-Security-Policy"', html)
+        self.assertIn("default-src 'none'", html)
+        self.assertIn("script-src 'self'", html)
+        self.assertIn("style-src 'self'", html)
+        self.assertNotIn("unsafe-inline", html)
+        self.assertNotIn("unsafe-eval", html)
+        import re as _re
+        self.assertIsNone(_re.search(r"<style\b", html, _re.I))
+        self.assertIsNone(_re.search(r"\bstyle\s*=", html, _re.I))
+        self.assertIsNone(_re.search(r"\bon[a-z]+\s*=", html, _re.I))
+        self.assertIsNone(_re.search(r"<script\b(?![^>]*\bsrc=)[^>]*>", html, _re.I))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Rocko Motion Studio — Agent Co-Driving Skill
 
-This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.3.6`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
+This skill teaches Agent Rocko orchestrators and specialist workers how to safely co-drive **`rocko-motion-studio`** (`v0.3.7`, MIT) alongside humans inside Agent Rocko's sandboxed Canvas.
 
 ## When to Use This Skill
 
@@ -77,7 +77,7 @@ Path(os.environ.get("ROCKO_SHARED_RUNTIMES_DIR") or (data_dir.parent.parent / "_
 ## Tool Quick Reference (16 Tools)
 
 ### Read-Only Tools
-- `runtime_status({})` — Returns app version (`0.3.6`), SQLite health (`data/motion_studio.sqlite3`), `storage_root`, `shared_runtimes_dir`, `local_runtimes_dir`, `render_backends` booleans, and detailed `external_renderers` / `backends` discovery across `SHARED_RUNTIMES`, app-local `data/runtime`, and validated `PATH`.
+- `runtime_status({})` — Returns app version (`0.3.7`), SQLite health (`data/motion_studio.sqlite3`), `storage_root`, `shared_runtimes_dir`, `local_runtimes_dir`, `render_backends` booleans, and detailed `external_renderers` / `backends` discovery across `SHARED_RUNTIMES`, app-local `data/runtime`, and validated `PATH`.
 - `composition_list({"offset": 0})` — Lists existing compositions and available shot recipe templates (including `3D Cinematic Shot (Ashen Core)`).
 - `composition_get({"composition_id": "<id>"})` — Returns the full `composition` object (shots, layers, keyframes, beat cues, brand kit), `revision`, and `sha256`.
 - `preflight({"composition_id": "<id>"})` — Validates timing, bounds, asset paths, and external renderer readiness without side effects.

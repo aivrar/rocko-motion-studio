@@ -128,6 +128,20 @@ def locations(ctx):
                 root = safe(entry)
                 if root not in roots:
                     roots.append(root)
+    derived_workspaces = []
+    ar_state_root = os.getenv("AR_STATE_ROOT")
+    if ar_state_root and ar_state_root.strip():
+        derived_workspaces.append(Path(ar_state_root.strip()) / "workspaces")
+    if len(data.parents) >= 3:
+        derived_workspaces.append(data.parent.parent.parent / "workspaces")
+    for candidate in derived_workspaces:
+        try:
+            if candidate.is_dir() and not candidate.is_symlink():
+                ws_root = safe(candidate)
+                if ws_root not in roots:
+                    roots.append(ws_root)
+        except (Problem, OSError):
+            pass
     return safe(data / "motion_studio.sqlite3"), roots
 
 
@@ -928,8 +942,13 @@ def pacing_audit(c, a):
             static_hold_shots += 1
             flags.append("long_static_hold")
             sev = "critical" if static_span > max_static_hold * 2.0 else "warning"
-            if word_count == 0 or wpm <= target_wpm * 0.8:
-                trim_target = round(max_static_hold - 0.5, 2)
+            last_cue_end = max((q["end_seconds"] for q in shot_cues), default=s_start)
+            floor = max(
+                (word_count / target_wpm) * 60.0 if word_count else 0.0,
+                max(0.0, last_cue_end - s_start),
+            )
+            trim_target = round(max(max_static_hold - 0.5, floor), 2)
+            if (word_count == 0 or wpm <= target_wpm * 0.8) and trim_target < s_dur:
                 if suggested_dur == s_dur:
                     suggested_dur = min(suggested_dur, trim_target)
                     adj_action = adj_action or "trim_or_animate"

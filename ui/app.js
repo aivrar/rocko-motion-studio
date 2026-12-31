@@ -2026,7 +2026,7 @@ async function handleRuntimeProbe() {
         mode: 'offline_preview',
         tool: 'runtime_status',
         app_id: APP_ID,
-        version: '0.3.6',
+        version: '0.3.7',
         note: 'Host bridge not connected; read-only engine probes run via host.',
       });
     }
@@ -2177,9 +2177,23 @@ function computeLocalPacingAudit(comp, opts) {
     if (staticSpan > maxHold) {
       staticHoldShots += 1;
       flags.push('long_static_hold');
-      if (suggestedDur === sDur) suggestedDur = Math.round((maxHold - 0.5) * 100) / 100;
+      const lastCueEnd = overlappingCues.length > 0
+        ? Math.max(...overlappingCues.map((q) => q.end_seconds))
+        : sStart;
+      const floor = Math.max(
+        words > 0 ? (words / targetWpm) * 60.0 : 0.0,
+        Math.max(0.0, lastCueEnd - sStart),
+      );
+      const trimTarget = Math.round(Math.max(maxHold - 0.5, floor) * 100) / 100;
+      if ((words === 0 || wpm <= targetWpm * 0.8) && trimTarget < sDur) {
+        if (suggestedDur === sDur) {
+          suggestedDur = Math.min(suggestedDur, trimTarget);
+          action = action || 'trim_or_animate';
+        }
+      } else {
+        action = action || 'add_visual_beat';
+      }
       reasons.push(`Static hold of ${staticSpan.toFixed(2)}s (>${maxHold.toFixed(1)}s); add camera zoom or trim.`);
-      action = action || 'trim_or_animate';
       issues.push({
         code: 'long_static_hold',
         severity: staticSpan > maxHold * 2 ? 'critical' : 'warning',
