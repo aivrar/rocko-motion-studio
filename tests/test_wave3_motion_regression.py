@@ -108,7 +108,7 @@ class TestWave3SchemaAlignment(unittest.TestCase):
             self.assertEqual(extra, set(), f"{tool} returned undeclared output keys {extra}: {res}")
 
     def test_manifest_has_no_forbidden_keywords_and_all_15_tools(self) -> None:
-        self.assertEqual(len(self.tools), 15)
+        self.assertEqual(len(self.tools), 16)
         self.assertEqual(_find_forbidden_keywords(self.manifest["tools"]), [])
         for name, tool in self.tools.items():
             self.assertIs(

@@ -2,12 +2,12 @@
 
 ![Rocko Motion Studio Hero Banner](docs/assets/hero.png)
 
-> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.5`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 12 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
+> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.6`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 12 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
 
 [![CI](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.5, MIT)
+**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.6, MIT)
 
 Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics inside Agent Rocko's sandboxed Canvas. Humans and agents collaborate on the same composition — authoring kinetic typography, product launch reels, isometric system diagrams, math/graph explainers, lower-thirds, and beat-synced cuts — with live 60fps HTML5 Canvas playback, zero-CDN standalone HTML motion exports, deterministic render plans, and verified Video & Motion Editor (VME) timeline handoffs.
 
@@ -18,6 +18,7 @@ Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics i
 - **Reusable Brand Kits**: Save and apply palettes, typography, logo paths, and intro/outro styles across compositions.
 - **Repo-to-Launch-Video (`brag_from_repo`)**: Read-only scan of an allowed local repository (`README.md`, `rocko-app.json`, screenshots) to auto-generate a structured 30–60s launch-video shot plan.
 - **Beat-Sync Alignment (`beat_sync_attach`)**: Attach BPM and beat-grid timestamps from `Rocko DAW` or VME audio analysis so scene cuts lock cleanly to beats without jitter.
+- **Pacing & Narration Sync Audit (`pacing_audit`)**: Compute per-shot WPM speaking rate from shot copy or SRT cues, flag rushed narration (`>185 WPM`), long static holds (`>7.0s` without visual change), transition duration overflows (`transition >= shot duration`), and audio/beat-to-visual sync drift, returning a concrete pacing score and suggested shot timing adjustments.
 - **Self-Contained HTML Motion Export (`export_html_motion`)**: Compiles a single-file, zero-CDN interactive HTML deliverable ready for browser playback or headless frame capture.
 - **Render Plans & VME Handoff (`render_plan`, `vme_handoff`)**: Generates deterministic FFmpeg / HyperFrames / ManimGX render plans off `C:` and verified VME-compatible timeline clip & overlay manifests for compositing with voiceover and music.
 - **1-Click Optional External Renderers & Live Execution (`backend_install`, `backend_remove`, `render_execute`, `runtime_status`)**: Opt-in per-backend installation with explicit license acceptance, SHA-256 verification, and shared zero-duplication runtimes under `<apps_root>/_shared_runtimes/` (`raea` shared with Game Studio; `ashen_core` shared with 3D Studio) plus app-local `openmontage` and `bloodshot`.
@@ -46,17 +47,18 @@ Rocko Motion Studio follows the Agent Rocko Tier 2 isolated app contract:
   - Flat invoke result objects with `ok`, `revision`, and `composition` on success, and structured `error` with numeric `status` (e.g., `409` on revision conflict, `403` on read-only rejection) on failure.
 - **Canvas UI (`ui/`)**: Sandboxed iframe client (`index.html`, `styles.css`, `bridge.js`, `player.js`, `app.js`) using `rocko-app-bridge` v1 (`arguments` payload), zero `innerHTML`, zero `eval`/`new Function`, zero `fetch`, zero external CDNs, and `.filter(Boolean)` before `replaceChildren(...)`.
 
-## Tools Reference (15 Tools)
+## Tools Reference (16 Tools)
 
 | Tool | Mode | Purpose |
 | --- | --- | --- |
 | `composition_list` | Read-only | List saved motion compositions and shot recipe templates. |
 | `composition_create` | Write | Create a composition with resolution, FPS (`30`/`60`), aspect ratio, duration, and brand kit. |
 | `composition_get` | Read-only | Load a composition's full shots, layers, keyframes, beat cues, brand kit, and current `revision`. |
-| `shot_edit` | Write | Add, update, reorder, or delete shots, kinetic text layers, diagram nodes, zooms, and easings using `expected_revision` (`409` on conflict). |
+| `shot_edit` | Write | Add, update, reorder, or delete shots, kinetic text layers, narration copy, transitions, diagram nodes, zooms, and easings using `expected_revision` (`409` on conflict). |
 | `brand_kit_save` | Write | Save a reusable brand kit (colors, typography, logo path, intro/outro style). |
 | `brag_from_repo` | Write (read-only repo scan) | Scan an allowed local repository directory and generate a structured 30–60s launch-video draft. |
 | `beat_sync_attach` | Write | Attach BPM and beat-grid timestamps from `Rocko DAW` or VME audio analysis to align scene cuts. |
+| `pacing_audit` | Read-only | Audit shots + narration/caption text or SRT cues for WPM speaking rate, rushed narration (`>185 WPM`), long static holds (`>7.0s`), transition overflows, and audio-to-visual sync drift with score & timing suggestions. |
 | `export_html_motion` | Write | Export a self-contained, zero-CDN single-file interactive HTML motion deliverable into an allowed `output_dir`. |
 | `render_plan` | Write | Generate a deterministic FFmpeg / HyperFrames / ManimGX / external renderer job plan and VME import manifest off `C:`. |
 | `vme_handoff` | Write | Produce a verified VME-compatible timeline clip and overlay manifest for audio/video compositing. |
@@ -108,7 +110,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.4.2` | 3D Asset Factory — WebGL2 Cook-Torrance PBR viewport, shared `ashen_core` rendering, opt-in installers (`TRELLIS.2`, `TripoSR`, `UniRig`, `Hunyuan3D-2`, `HY-Motion-1.0`, `nerfstudio`) & procedural meshes | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
 | [**Rocko Game Studio**](https://github.com/aivrar/rocko-game-studio) | `v0.3.3` | Co-driven 2D & 3D playable game workbench — JS engine packs (Three.js/PlayCanvas/Phaser/Rapier/Gelatin/Rigby2D), Godot 4, shared Raea MP4 render & portable HTML5 export | [Wiki](https://github.com/aivrar/rocko-game-studio/wiki) · [Releases](https://github.com/aivrar/rocko-game-studio/releases) |
 | [**Rocko CAD Studio**](https://github.com/aivrar/rocko-cad-studio) | `v0.3.1` | Code-first parametric mechanical CAD & 3D printing workbench in millimeters — CNC 3D viewport, printability checks, CadQuery/OpenSCAD/FreeCAD installers & binary STL/OBJ export | [Wiki](https://github.com/aivrar/rocko-cad-studio/wiki) · [Releases](https://github.com/aivrar/rocko-cad-studio/releases) |
-| **Rocko Motion Studio** *(this app)* | `v0.3.5` | Code-first 60 FPS motion graphics, explainers & launch video workbench — shared `raea` & `ashen_core`, `openmontage`, `bloodshot`, beat-synced timeline, Brand Kits & VME handoff | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
+| **Rocko Motion Studio** *(this app)* | `v0.3.6` | Code-first 60 FPS motion graphics, explainers & launch video workbench — shared `raea` & `ashen_core`, `openmontage`, `bloodshot`, beat-synced timeline, Pacing & Narration Sync Audit, Brand Kits & VME handoff | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.2` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |
 | [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.2.1` | FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image Turbo, Flux, Wan 2.1 & SDXL LoRA training studio wrapping `ostris/ai-toolkit` | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
 | [**Rocko Model Arena**](https://github.com/aivrar/rocko-model-arena) | `v0.1.0` | Zero-dependency blind side-by-side AI evaluation lab — shuffled cards, unique-word diff highlights, local Elo leaderboard (base 1500, K=32) & Markdown/JSON scorecards | [Wiki](https://github.com/aivrar/rocko-model-arena/wiki) · [Releases](https://github.com/aivrar/rocko-model-arena/releases) |

@@ -16,7 +16,7 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
   "permissions": [
     "data.read",
@@ -432,6 +432,19 @@
               },
               "subtitle": {
                 "type": "string"
+              },
+              "narration": {
+                "type": "string"
+              },
+              "transition_seconds": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "transition_frames": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1800
               },
               "graph_mode": {
                 "type": "string"
@@ -1204,6 +1217,180 @@
             }
           },
           "render_backends": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "error": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pacing_audit",
+      "description": "Audit composition shots and narration/caption text or SRT cues for per-shot WPM speaking rate, rushed narration (>185 WPM), long static holds (>7.0s), transition overflows, and audio-to-visual sync drift, returning a pacing score and suggested timing adjustments.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "composition_id": {
+            "type": "string"
+          },
+          "srt_text": {
+            "type": "string"
+          },
+          "srt_cues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "start_seconds": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 3600
+                },
+                "end_seconds": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 3600
+                },
+                "text": {
+                  "type": "string"
+                },
+                "shot_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "start_seconds",
+                "end_seconds",
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "shot_narrations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "shot_id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "transition_seconds": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 30
+                }
+              },
+              "required": [
+                "shot_id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "default_transition_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "max_wpm": {
+            "type": "number",
+            "minimum": 60,
+            "maximum": 400
+          },
+          "target_wpm": {
+            "type": "number",
+            "minimum": 60,
+            "maximum": 300
+          },
+          "max_static_hold_seconds": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "max_sync_drift_seconds": {
+            "type": "number",
+            "minimum": 0.05,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "composition_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "composition_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "fps": {
+            "type": "integer"
+          },
+          "score": {
+            "type": "integer"
+          },
+          "grade": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "per_shot": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "adjustments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "thresholds": {
             "type": "object",
             "properties": {},
             "additionalProperties": true

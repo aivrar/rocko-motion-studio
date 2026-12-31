@@ -115,6 +115,7 @@ const state = {
   externalEngines: DEFAULT_EXTERNAL_ENGINES.map((e) => ({ ...e, shared_apps: [...e.shared_apps] })),
   busyBackend: null,
   isRendering: false,
+  lastPacingAudit: null,
   tapTimestamps: [],
   storageRoot: 'local preview',
   dbHealth: 'standby',
@@ -279,6 +280,9 @@ function normalizeShot(raw, index, fps = 60) {
   if (Number.isInteger(raw.start_frame) && raw.start_frame >= 0) {
     out.start_frame = raw.start_frame;
   }
+  if (typeof raw.narration === 'string') out.narration = raw.narration;
+  if (Number.isFinite(raw.transition_seconds)) out.transition_seconds = raw.transition_seconds;
+  else if (Number.isInteger(raw.transition_frames)) out.transition_frames = raw.transition_frames;
   return out;
 }
 
@@ -375,9 +379,7 @@ function normalizeComposition(rawResponse) {
   const rawShots = Array.isArray(raw.shots)
     ? raw.shots
     : (Array.isArray(raw.scenes) ? raw.scenes : fallback.shots);
-  const shots = rawShots.length > 0
-    ? rawShots.map((s, idx) => normalizeShot(s, idx, fps))
-    : fallback.shots;
+  const shots = rawShots.map((s, idx) => normalizeShot(s, idx, fps));
 
   const timeline = computeShotTimeline(shots);
   const rawBeat = raw.beat_sync && typeof raw.beat_sync === 'object' ? raw.beat_sync : {};
@@ -2024,9 +2026,531 @@ async function handleRuntimeProbe() {
         mode: 'offline_preview',
         tool: 'runtime_status',
         app_id: APP_ID,
-        version: '0.3.5',
+        version: '0.3.6',
         note: 'Host bridge not connected; read-only engine probes run via host.',
       });
+    }
+  } catch (_err) {
+    // Handled in callTool
+  }
+}
+
+function parseSrtTextLocal(rawText) {
+  const cleaned = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!cleaned) return [];
+  if (new TextEncoder().encode(cleaned).length > 40000) throw new Error('SRT exceeds 40000 bytes.');
+  const blocks = cleaned.split(/\n(?:[ \t]*\n)+/);
+  const tsRe = /^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})(?:\s+X1:\d+\s+X2:\d+\s+Y1:\d+\s+Y2:\d+)?$/;
+  const cues = [];
+  for (const block of blocks) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    let m = null;
+    let timeIdx = -1;
+    for (let i = 0; i < Math.min(2, lines.length); i += 1) {
+      const hit = lines[i].match(tsRe);
+      if (hit) {
+        m = hit;
+        timeIdx = i;
+        break;
+      }
+    }
+    if (!m || (timeIdx && !/^\d+$/.test(lines[0])) || lines.slice(timeIdx + 1).some((line) => line.includes('-->'))
+        || [m[2], m[3], m[6], m[7]].some((n) => Number(n) >= 60)) {
+      throw new Error('Malformed SRT timing block.');
+    }
+    const start = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+    const end = Number(m[5]) * 3600 + Number(m[6]) * 60 + Number(m[7]) + Number(m[8]) / 1000;
+    if (end <= start || end > 3600 || cues.length >= 500) throw new Error('Invalid SRT timestamps or cue limit exceeded.');
+    cues.push({
+      index: cues.length + 1,
+      start_seconds: Math.round(start * 1000) / 1000,
+      end_seconds: Math.round(end * 1000) / 1000,
+      text: lines.slice(timeIdx + 1).join(' ').trim(),
+    });
+  }
+  return cues;
+}
+
+function countWordsLocal(text) {
+  const matches = String(text || '').replace(/<[^<>]+>/g, ' ').match(/[\p{L}\p{N}]+(?:['\u2019][\p{L}\p{N}]+)*/gu);
+  return matches ? matches.length : 0;
+}
+
+function longestStaticSpan(shot, duration) {
+  const tracks = new Map();
+  for (const k of shot.keyframes || []) {
+    if (!Number.isFinite(k?.value) || !['cameraZoom', 'zoom', 'titleY', 'opacity', 'rotation', 'accentSweep', 'x', 'y'].includes(k.property)) continue;
+    if (!tracks.has(k.property)) tracks.set(k.property, new Map());
+    tracks.get(k.property).set(clamp(k.time_pct ?? k.t ?? 0, 0, 100) * duration / 100, k.value);
+  }
+  const intervals = [];
+  for (const track of tracks.values()) {
+    const times = [...track.keys()].sort((a, b) => a - b);
+    for (let i = 1; i < times.length; i += 1) {
+      const a = times[i - 1], b = times[i];
+      if (track.get(a) !== track.get(b)) intervals.push([a, b]);
+    }
+  }
+  let cursor = 0, longest = 0;
+  for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
+    longest = Math.max(longest, start - cursor);
+    cursor = Math.max(cursor, end);
+  }
+  return Math.round(Math.max(longest, duration - cursor) * 100) / 100;
+}
+
+function computeLocalPacingAudit(comp, opts) {
+  const fps = Number(comp.fps) || 60;
+  const maxWpm = clamp(Number(opts.max_wpm) || 185, 60, 400);
+  const targetWpm = 150;
+  const maxHold = clamp(Number(opts.max_static_hold_seconds) || 7.0, 1, 60);
+  const maxDrift = clamp(Number(opts.max_sync_drift_seconds) || 0.35, 0.05, 10);
+  const defTrans = clamp(Number(opts.default_transition_seconds) || 0, 0, 10);
+  const cues = parseSrtTextLocal(opts.srt_text || '');
+  const tl = computeShotTimeline(comp.shots || []);
+  const beats = (comp.beat_sync && Array.isArray(comp.beat_sync.beats)) ? comp.beat_sync.beats : [];
+
+  const issues = [];
+  const adjustments = [];
+  const perShot = [];
+  let totalWords = 0;
+  let peakWpm = 0;
+  let rushedShots = 0;
+  let staticHoldShots = 0;
+  let transOverflows = 0;
+  let syncIssues = 0;
+  let maxDriftObs = 0;
+  let previousTransition = 0;
+  if (!tl.shots.length) issues.push({ code: 'no_shots', severity: 'critical', message: 'Composition has no shots to audit.' });
+  const assigned = tl.shots.map(() => []);
+  for (const cue of cues) {
+    let best = 0;
+    let index = -1;
+    tl.shots.forEach((shot, idx) => {
+      const overlap = Math.min(cue.end_seconds, shot.end) - Math.max(cue.start_seconds, shot.start);
+      if (overlap > best) { best = overlap; index = idx; }
+    });
+    if (index >= 0) assigned[index].push(cue);
+  }
+
+  for (let i = 0; i < tl.shots.length; i += 1) {
+    const shot = tl.shots[i];
+    const sStart = shot.start;
+    const sDur = shot.duration;
+    const sEnd = shot.end;
+    const flags = [];
+    let shotDrift = 0;
+
+    const overlappingCues = assigned[i];
+    const copyText = overlappingCues.length > 0
+      ? overlappingCues.map((q) => q.text).join(' ')
+      : shot.narration ?? shot.caption ?? ([shot.headline, shot.subtitle].filter(Boolean).join(' ') || shot.title);
+    const words = countWordsLocal(copyText);
+    totalWords += words;
+    const wpm = sDur > 0 ? Math.round((words / sDur) * 600) / 10 : 0;
+    const rate = Math.max(wpm, ...overlappingCues.map((q) =>
+      Math.round(countWordsLocal(q.text) * 600 / (q.end_seconds - q.start_seconds)) / 10));
+    peakWpm = Math.max(peakWpm, rate);
+
+    let suggestedDur = sDur;
+    const reasons = [];
+    let action = null;
+
+    if (rate > maxWpm) {
+      rushedShots += 1;
+      flags.push('rushed_narration');
+      const ideal = Math.round(Math.max(sDur + 0.5, (words / targetWpm) * 60) * 100) / 100;
+      suggestedDur = Math.max(suggestedDur, ideal);
+      reasons.push(`Narration peak is ${rate} WPM (>${maxWpm}); extend to ${ideal.toFixed(2)}s.`);
+      action = 'extend_shot';
+      issues.push({
+        code: 'rushed_narration',
+        severity: rate > maxWpm + 35 ? 'critical' : 'warning',
+        shot_id: shot.shot_id,
+        message: `Shot "${shot.title}" peaks at ${rate} WPM.`,
+      });
+    }
+
+    const cam = shot.camera || {};
+    const hasCamMotion = Math.abs((cam.zoom_to ?? 1) - (cam.zoom_from ?? 1)) >= 0.04 || Math.abs(cam.pan_x || 0) >= 2 || Math.abs(cam.pan_y || 0) >= 2;
+    const staticSpan = hasCamMotion ? 0 : longestStaticSpan(shot, sDur);
+    if (staticSpan > maxHold) {
+      staticHoldShots += 1;
+      flags.push('long_static_hold');
+      if (suggestedDur === sDur) suggestedDur = Math.round((maxHold - 0.5) * 100) / 100;
+      reasons.push(`Static hold of ${staticSpan.toFixed(2)}s (>${maxHold.toFixed(1)}s); add camera zoom or trim.`);
+      action = action || 'trim_or_animate';
+      issues.push({
+        code: 'long_static_hold',
+        severity: staticSpan > maxHold * 2 ? 'critical' : 'warning',
+        shot_id: shot.shot_id,
+        message: `Shot "${shot.title}" holds static for ${staticSpan.toFixed(2)}s.`,
+      });
+    }
+
+    const transS = shot.transition_seconds ?? (Number.isInteger(shot.transition_frames) ? shot.transition_frames / fps : defTrans);
+    const transitionLoad = previousTransition + transS;
+    previousTransition = transS;
+    let suggestedTrans = null;
+    if (transitionLoad >= sDur) {
+      transOverflows += 1;
+      flags.push('transition_overflow');
+      suggestedTrans = Math.round(Math.min(0.5, sDur * 0.25) * 100) / 100;
+      suggestedDur = Math.max(suggestedDur, Math.round((transitionLoad + 1.0) * 100) / 100);
+      reasons.push(`Transition total (${transitionLoad.toFixed(2)}s) >= shot (${sDur.toFixed(2)}s).`);
+      action = 'cap_transition';
+      issues.push({
+        code: 'transition_overflow',
+        severity: 'critical',
+        shot_id: shot.shot_id,
+        message: `Transition total (${transitionLoad.toFixed(2)}s) overflows "${shot.title}".`,
+      });
+    }
+
+    if (overlappingCues.length > 0) {
+      const cueStart = Math.min(...overlappingCues.map((q) => q.start_seconds));
+      const cueEnd = Math.max(...overlappingCues.map((q) => q.end_seconds));
+      const drift = Math.round(Math.max(Math.abs(cueStart - sStart), Math.max(0, cueEnd - sEnd)) * 100) / 100;
+      if (drift > maxDrift) {
+        shotDrift = Math.max(shotDrift, drift);
+        maxDriftObs = Math.max(maxDriftObs, drift);
+        syncIssues += 1;
+        flags.push('audio_visual_sync_drift');
+        if (cueEnd - sEnd > maxDrift) {
+          suggestedDur = Math.max(suggestedDur, Math.round((cueEnd - sStart) * 100) / 100);
+        }
+        reasons.push(`SRT cue drifts ${drift.toFixed(2)}s from visual bounds.`);
+        action = action || 'align_cut';
+        issues.push({
+          code: 'audio_visual_sync_drift',
+          severity: drift > 1.5 ? 'critical' : 'warning',
+          shot_id: shot.shot_id,
+          message: `Audio cue drifts ${drift.toFixed(2)}s on "${shot.title}".`,
+        });
+      }
+    }
+
+    if (beats.length > 0 && i > 0) {
+      const nearest = beats.reduce((best, b) => (Math.abs(b - sStart) < Math.abs(best - sStart) ? b : best), beats[0]);
+      const bDrift = Math.round(Math.abs(sStart - nearest) * 100) / 100;
+      if (bDrift > maxDrift) {
+        shotDrift = Math.max(shotDrift, bDrift);
+        maxDriftObs = Math.max(maxDriftObs, bDrift);
+        syncIssues += 1;
+        flags.push('beat_sync_drift');
+        reasons.push(`Cut at ${sStart.toFixed(2)}s is ${bDrift.toFixed(2)}s off beat.`);
+        action = action || 'align_cut';
+        issues.push({
+          code: 'beat_sync_drift',
+          severity: 'warning',
+          shot_id: shot.shot_id,
+          message: `Cut drifts ${bDrift.toFixed(2)}s from nearest beat.`,
+        });
+      }
+    }
+
+    const st = flags.includes('transition_overflow') || issues.some((it) => it.shot_id === shot.shot_id && it.severity === 'critical')
+      ? 'fail'
+      : (flags.length > 0 ? 'warn' : 'ok');
+
+    perShot.push({
+      shot_id: shot.shot_id,
+      title: shot.title,
+      start_seconds: Math.round(sStart * 100) / 100,
+      duration_seconds: Math.round(sDur * 100) / 100,
+      duration_frames: Math.round(sDur * fps),
+      word_count: words,
+      wpm,
+      max_static_span_seconds: staticSpan,
+      transition_seconds: Math.round(transS * 100) / 100,
+      sync_drift_seconds: shotDrift,
+      status: st,
+      flags,
+    });
+
+    if (reasons.length > 0) {
+      const adj = {
+        shot_id: shot.shot_id,
+        title: shot.title,
+        current_duration_seconds: Math.round(sDur * 100) / 100,
+        suggested_duration_seconds: Math.round(suggestedDur * 100) / 100,
+        delta_seconds: Math.round((suggestedDur - sDur) * 100) / 100,
+        suggested_duration_frames: Math.max(1, Math.round(suggestedDur * fps)),
+        action: action || 'adjust_timing',
+        reason: reasons.join(' '),
+      };
+      if (suggestedTrans !== null) adj.suggested_transition_seconds = suggestedTrans;
+      adjustments.push(adj);
+    }
+  }
+
+  const critCount = issues.filter((it) => it.severity === 'critical').length;
+  const warnCount = issues.filter((it) => it.severity === 'warning').length;
+  const score = !tl.shots.length ? 0 : clamp(100 - critCount * 18 - warnCount * 9, 0, 100);
+  const grade = score >= 90 ? 'A' : (score >= 80 ? 'B' : (score >= 70 ? 'C' : (score >= 55 ? 'D' : 'F')));
+  const visualDuration = tl.shots.at(-1)?.end ?? 0;
+  const overallWpm = visualDuration > 0 ? Math.round((totalWords / visualDuration) * 600) / 10 : 0;
+
+  return {
+    ok: true,
+    composition_id: comp.composition_id,
+    revision: comp.revision,
+    fps,
+    score,
+    grade,
+    ready: score >= 75 && critCount === 0,
+    metrics: {
+      shot_count: tl.shots.length,
+      total_words: totalWords,
+      overall_wpm: overallWpm,
+      peak_wpm: peakWpm,
+      rushed_shots: rushedShots,
+      static_hold_shots: staticHoldShots,
+      transition_overflows: transOverflows,
+      sync_drift_issues: syncIssues,
+      max_sync_drift_seconds: maxDriftObs,
+      visual_duration_seconds: Math.round(visualDuration * 100) / 100,
+      srt_cue_count: cues.length,
+      critical_count: critCount,
+      warning_count: warnCount,
+    },
+    per_shot: perShot,
+    issues,
+    adjustments,
+  };
+}
+
+function renderPacingAudit(report) {
+  const card = el('pacing-score-card');
+  const valEl = el('pacing-score-val');
+  const gradeEl = el('pacing-grade-pill');
+  const readyEl = el('pacing-ready-pill');
+  const sumEl = el('pacing-summary-line');
+  const kpiGrid = el('pacing-kpi-grid');
+  const shotTable = el('pacing-shot-table');
+  const adjList = el('pacing-adjustments-list');
+  const adjBadge = el('pacing-adj-count');
+  if (!report || !card) return;
+
+  const score = clamp(Math.round(Number(report.score) || 0), 0, 100);
+  const ready = Boolean(report.ready);
+  const m = report.metrics || {};
+
+  card.className = `pacing-score-card ${score >= 85 && ready ? 'pacing-pass' : (score >= 60 ? 'pacing-warn' : 'pacing-fail')}`;
+  if (valEl) valEl.textContent = String(score);
+  if (gradeEl) gradeEl.textContent = `Grade ${report.grade || '--'}`;
+  if (readyEl) {
+    readyEl.textContent = ready ? 'Pacing OK' : 'Needs Tuning';
+    readyEl.className = `pill ${ready ? 'pill-online' : 'pill-danger'}`;
+  }
+  if (sumEl) {
+    sumEl.textContent = `${m.shot_count ?? 0} shots · ${m.total_words ?? 0} words · ${m.critical_count ?? 0} critical, ${m.warning_count ?? 0} warning`;
+    if (m.details_truncated) sumEl.textContent += ' (partial details)';
+  }
+
+  if (kpiGrid) {
+    const kpis = [
+      ['Overall WPM', `${Number(m.overall_wpm ?? 0).toFixed(1)}`, Number(m.overall_wpm ?? 0) > Number(el('pacing-max-wpm')?.value || 185) ? 'kpi-warn' : 'kpi-ok'],
+      ['Peak WPM', `${Number(m.peak_wpm ?? 0).toFixed(1)}`, Number(m.peak_wpm ?? 0) > Number(el('pacing-max-wpm')?.value || 185) ? 'kpi-fail' : 'kpi-ok'],
+      ['Static Holds', String(m.static_hold_shots ?? 0), Number(m.static_hold_shots ?? 0) > 0 ? 'kpi-warn' : 'kpi-ok'],
+      ['Max Sync Drift', `${Number(m.max_sync_drift_seconds ?? 0).toFixed(2)}s`, Number(m.max_sync_drift_seconds ?? 0) > Number(el('pacing-max-drift')?.value || 0.35) ? 'kpi-fail' : 'kpi-ok'],
+    ];
+    setChildren(
+      kpiGrid,
+      kpis.map(([lbl, val, cls]) => {
+        const tile = makeEl('div', { className: 'pacing-kpi-tile' });
+        setChildren(tile, [
+          makeEl('span', { className: 'pacing-kpi-label', text: lbl }),
+          makeEl('span', { className: `pacing-kpi-value tabular-nums ${cls}`, text: val }),
+        ]);
+        return tile;
+      })
+    );
+  }
+
+  const shots = Array.isArray(report.per_shot) ? report.per_shot : [];
+  if (shotTable) {
+    if (shots.length === 0) {
+      setChildren(shotTable, [makeEl('div', { className: 'section-hint', text: 'No shots found in composition.' })]);
+    } else {
+      setChildren(
+        shotTable,
+        shots.map((s) => {
+          const row = makeEl('div', { className: 'pacing-shot-row' });
+          const top = makeEl('div', { className: 'pacing-shot-top' });
+          const st = s.status === 'fail' ? 'fail' : (s.status === 'warn' ? 'warn' : 'ok');
+          setChildren(top, [
+            makeEl('span', { className: 'pacing-shot-title', text: `${s.title || s.shot_id}` }),
+            makeEl('span', { className: `pacing-status-chip st-${st}`, text: st.toUpperCase() }),
+          ]);
+
+          const stats = makeEl('div', { className: 'pacing-shot-stats tabular-nums' });
+          setChildren(stats, [
+            makeEl('span', { text: `${Number(s.duration_seconds ?? 0).toFixed(1)}s` }),
+            makeEl('span', { text: `${Number(s.wpm ?? 0).toFixed(0)} WPM` }),
+            makeEl('span', { text: `H:${Number(s.max_static_span_seconds ?? 0).toFixed(1)}s` }),
+            makeEl('span', { text: `D:${Number(s.sync_drift_seconds ?? 0).toFixed(2)}s` }),
+          ]);
+
+          const rowChildren = [top, stats];
+          if (Array.isArray(s.flags) && s.flags.length > 0) {
+            const flagWrap = makeEl('div', { className: 'pacing-shot-flags' });
+            setChildren(
+              flagWrap,
+              s.flags.map((fl) => makeEl('span', { className: 'pacing-flag-tag', text: String(fl).replace(/_/g, ' ') }))
+            );
+            rowChildren.push(flagWrap);
+          }
+
+          setChildren(row, rowChildren);
+          row.addEventListener('click', () => {
+            state.selectedShotId = s.shot_id;
+            if (player) {
+              player.pause();
+              player.setTime(Number(s.start_seconds) || 0);
+            }
+            renderShotSequence();
+            renderShotInspector();
+            renderTimeline();
+          });
+          return row;
+        })
+      );
+    }
+  }
+
+  const adjustments = Array.isArray(report.adjustments) ? report.adjustments : [];
+  if (adjBadge) adjBadge.textContent = String(adjustments.length);
+  if (adjList) {
+    if (adjustments.length === 0) {
+      setChildren(adjList, [
+        makeEl('div', { className: 'section-hint', text: report.issues?.[0]?.message || 'All shot durations, transitions, and sync cuts look balanced.' }),
+      ]);
+    } else {
+      setChildren(
+        adjList,
+        adjustments.map((adj) => {
+          const item = makeEl('div', { className: 'pacing-adj-card' });
+          const head = makeEl('div', { className: 'pacing-adj-head' });
+          const sign = Number(adj.delta_seconds) >= 0 ? '+' : '';
+          setChildren(head, [
+            makeEl('span', { className: 'pacing-shot-title', text: adj.title || adj.shot_id }),
+            makeEl('span', {
+              className: 'pacing-adj-delta tabular-nums',
+              text: `${Number(adj.current_duration_seconds).toFixed(2)}s -> ${Number(adj.suggested_duration_seconds).toFixed(2)}s (${sign}${Number(adj.delta_seconds).toFixed(2)}s)`,
+            }),
+          ]);
+          const reason = makeEl('div', { className: 'pacing-adj-reason', text: adj.reason || '' });
+          const actions = makeEl('div', { className: 'form-actions' });
+          const applyBtn = makeEl('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            text: `Apply ${Number(adj.suggested_duration_seconds).toFixed(2)}s`,
+          });
+          applyBtn.disabled = state.readOnly || adj.suggested_duration_frames === Math.round(adj.current_duration_seconds * report.fps);
+          applyBtn.addEventListener('click', () => handleApplyPacingAdjustment(adj, report));
+          setChildren(actions, [applyBtn]);
+          setChildren(item, [head, reason, actions]);
+          return item;
+        })
+      );
+    }
+  }
+}
+
+async function handleApplyPacingAdjustment(adj, report) {
+  const comp = state.composition;
+  if (state.readOnly || comp.composition_id !== report.composition_id || comp.revision !== report.revision) {
+    showToast('Run a new audit on the current editable composition.', 'error');
+    return;
+  }
+  const target = comp.shots.find((s) => s.shot_id === adj.shot_id);
+  if (!target) return;
+  const newDur = adj.suggested_duration_frames / comp.fps;
+  try {
+    const res = await callTool('shot_edit', {
+      composition_id: state.composition.composition_id,
+      expected_revision: state.composition.revision,
+      action: 'update',
+      shot_id: target.shot_id,
+      shot: { duration_frames: adj.suggested_duration_frames },
+    });
+    if (state.composition !== comp || comp.revision !== report.revision) return;
+    if (res.data?.composition) {
+      applyCompositionToWorkspace(normalizeComposition(res.data), true);
+      hideConflictBanner();
+    } else if (res.offline || typeof res.data?.revision === 'number') {
+      target.duration = newDur;
+      comp.revision = res.data?.revision ?? comp.revision + 1;
+      if (player) player.setComposition(comp);
+      renderAll();
+    } else return;
+    showToast('Adjusted "' + target.title + '" to ' + newDur.toFixed(2) + 's.', 'success');
+    await handleRunPacingAudit();
+  } catch (_err) {
+    // Handled in callTool
+  }
+}
+
+function handleLoadSampleSrt() {
+  const srtBox = el('pacing-srt-input');
+  if (!srtBox) return;
+  const tl = computeShotTimeline(state.composition.shots || []);
+  const fmt = (sec) => {
+    const whole = Math.max(0, Math.floor(sec));
+    const ms = Math.round((Math.max(0, sec) - whole) * 1000);
+    const h = String(Math.floor(whole / 3600)).padStart(2, '0');
+    const m = String(Math.floor((whole % 3600) / 60)).padStart(2, '0');
+    const s = String(whole % 60).padStart(2, '0');
+    return `${h}:${m}:${s},${String(ms).padStart(3, '0')}`;
+  };
+  const blocks = tl.shots.map((sh, i) => {
+    const text = [sh.headline, sh.subtitle].filter(Boolean).join(' ') || sh.title || `Shot ${i + 1}`;
+    return `${i + 1}\n${fmt(sh.start)} --> ${fmt(sh.end)}\n${text}`;
+  });
+  srtBox.value = blocks.join('\n\n');
+  showToast(`Loaded ${blocks.length} SRT cue(s) from current shots.`, 'info');
+}
+
+async function handleRunPacingAudit() {
+  const maxWpm = clamp(Number(el('pacing-max-wpm')?.value) || 185, 60, 400);
+  const maxHold = clamp(Number(el('pacing-max-hold')?.value) || 7.0, 1, 60);
+  const defTrans = clamp(Number(el('pacing-default-trans')?.value) || 0, 0, 10);
+  const maxDrift = clamp(Number(el('pacing-max-drift')?.value) || 0.35, 0.05, 10);
+  const srtText = (el('pacing-srt-input')?.value || '').trim();
+
+  const payload = {
+    composition_id: state.composition.composition_id,
+    max_wpm: maxWpm,
+    max_static_hold_seconds: maxHold,
+    default_transition_seconds: defTrans,
+    max_sync_drift_seconds: maxDrift,
+  };
+  if (srtText) {
+    payload.srt_text = srtText;
+  }
+
+  try {
+    const res = await callTool('pacing_audit', payload);
+    if (!res.offline && res.data) {
+      state.lastPacingAudit = res.data;
+      renderPacingAudit(res.data);
+      setPipelineOutput(res.data);
+      showToast(`Pacing Audit: ${res.data.score}/100 (${res.data.grade}).`, res.data.ready ? 'success' : 'info');
+      setStatusMessage(`Pacing audit completed: ${res.data.score}/100 (${res.data.grade}).`);
+    } else {
+      let localReport;
+      try {
+        localReport = computeLocalPacingAudit(state.composition, payload);
+      } catch (err) {
+        showToast(err.message, 'error');
+        return;
+      }
+      state.lastPacingAudit = localReport;
+      renderPacingAudit(localReport);
+      setPipelineOutput(localReport);
+      showToast(`Preview Pacing Audit: ${localReport.score}/100 (${localReport.grade}).`, localReport.ready ? 'success' : 'info');
+      setStatusMessage(`Preview pacing audit: ${localReport.score}/100 (${localReport.grade}).`);
     }
   } catch (_err) {
     // Handled in callTool
@@ -2500,6 +3024,19 @@ function bindEvents() {
   el('btn-tap-tempo').addEventListener('click', handleTapTempo);
   el('btn-snap-cuts').addEventListener('click', snapShotsToBeats);
   el('beat-form').addEventListener('submit', handleAttachBeatSync);
+
+  // Pacing & Narration Sync Audit controls
+  const btnPacingRun = el('btn-pacing-run');
+  if (btnPacingRun) btnPacingRun.addEventListener('click', handleRunPacingAudit);
+  const btnSampleSrt = el('btn-pacing-sample-srt');
+  if (btnSampleSrt) btnSampleSrt.addEventListener('click', handleLoadSampleSrt);
+  const pacingForm = el('pacing-form');
+  if (pacingForm) {
+    pacingForm.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      handleRunPacingAudit();
+    });
+  }
 
   // Export, Render Engines, Render Plan, VME Handoff, Preflight, Runtime Probe
   el('btn-engines-refresh').addEventListener('click', handleRuntimeProbe);

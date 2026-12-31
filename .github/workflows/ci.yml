@@ -24,7 +24,7 @@ jobs:
           import json
           from pathlib import Path
           m = json.loads(Path('rocko-app.json').read_text(encoding='utf-8'))
-          assert m['app_id'] == 'rocko-motion-studio' and m['version'] == '0.3.5' and len(m['tools']) == 15
+          assert m['app_id'] == 'rocko-motion-studio' and m['version'] == '0.3.6' and len(m['tools']) == 16
           for f in Path('ui').glob('*'):
               if f.is_file():
                   txt = f.read_text(encoding='utf-8')

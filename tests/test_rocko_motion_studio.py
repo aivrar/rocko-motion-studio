@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -45,6 +46,7 @@ V030_NEW_TOOLS = (
     "backend_install",
     "backend_remove",
     "render_execute",
+    "pacing_audit",
 )
 
 ALL_REQUIRED_TOOLS = REQUIRED_TOOLS + V030_NEW_TOOLS
@@ -276,7 +278,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.3.5")
+        self.assertEqual(manifest.get("version"), "0.3.6")
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -331,7 +333,7 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         for tool in tools:
             check_schema(tool["input_schema"], allow_open=False, depth=0)
             check_schema(tool["output_schema"], allow_open=True, depth=0)
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 16)
         forbidden_hits = _find_forbidden_schema_keywords(tools)
         self.assertEqual(
             forbidden_hits,
@@ -410,6 +412,45 @@ class TestDocsAndStaticContracts(unittest.TestCase):
                 f"Hard-coded Windows drive/mount path found in {py_file.name}",
             )
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for UI behavior checks")
+    def test_pacing_preview_and_rejected_adjustment(self):
+        js = _read_text(UI_DIR / "app.js")
+        player = _read_text(UI_DIR / "player.js")
+        script = (
+            "const assert = require('node:assert/strict');\n"
+            "const clamp = (v, min, max) => Math.min(max, Math.max(min, v));\n"
+            + player[player.index("function computeShotTimeline"):player.index("export function findActiveShot")]
+            + js[js.index("function parseSrtTextLocal"):js.index("function renderPacingAudit")]
+            + js[js.index("async function handleApplyPacingAdjustment"):js.index("function handleLoadSampleSrt")
+                 if "function handleLoadSampleSrt" in js else js.index("async function handleRunPacingAudit")]
+            + r"""
+            const a = {shot_id:'a', duration:1, narration:'', title:'Label', transition_frames:30};
+            const b = {shot_id:'b', duration:1, narration:'', transition_seconds:0};
+            const comp = {composition_id:'c', revision:1, fps:30, shots:[a,b]};
+            const state = {composition:comp};
+            const audit = computeLocalPacingAudit(comp, {});
+            assert.equal(audit.metrics.total_words, 0);
+            assert.equal(audit.metrics.transition_overflows, 2);
+            assert.equal(computeLocalPacingAudit({shots:[]}, {}).score, 0);
+            assert.throws(() => parseSrtTextLocal('00:00:00,000 --> 00:00:60,000'));
+            const cues = '00:00:00,000 --> 00:00:00,100\none two\n \n00:00:00,900 --> 00:00:01,300\nthree';
+            const m = computeLocalPacingAudit(comp, {srt_text:cues}).metrics;
+            assert.equal(m.total_words, 3);
+            assert.equal(m.peak_wpm, 1200);
+            assert.equal(longestStaticSpan({keyframes:[0,100].map(t =>
+              ({property:'cameraZoom',time_pct:t,value:t}))}, 10), 0);
+            let request;
+            async function callTool(name, payload) { request = payload; throw Error('409'); }
+            handleApplyPacingAdjustment(audit.adjustments[0], audit).then(() => {
+              assert.equal(request.shot.duration_frames, 60);
+              assert.equal(comp.shots[0].duration, 1);
+              assert.equal(comp.revision, 1);
+            });
+            """
+        )
+        result = subprocess.run(["node", "-"], input=script, text=True, encoding="utf8", capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_ui_render_engines_section_and_csp_hygiene(self) -> None:
         html = _read_text(UI_DIR / "index.html")
         app_js = _read_text(UI_DIR / "app.js")
@@ -418,8 +459,10 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         self.assertIn("Upfront License Notice", html)
         for engine_label in ("Raea", "Ashen Engine", "Bloodshot", "OpenMontage"):
             self.assertIn(engine_label, app_js)
-        for tool_name in ("backend_install", "backend_remove", "render_execute"):
+        for tool_name in ("backend_install", "backend_remove", "render_execute", "pacing_audit"):
             self.assertIn(tool_name, app_js)
+        self.assertIn("Pacing &amp; Narration Sync Audit", html)
+        self.assertIn("tabular-nums", html)
         for ui_file in sorted(UI_DIR.iterdir()):
             if not ui_file.is_file():
                 continue
@@ -804,7 +847,7 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         self.assertCountEqual(schema["enum"], [*legacy, *expected])
         with patch.object(self.main_mod.shutil, "which", side_effect=lambda key: key == "raea"):
             status = self._invoke("runtime_status", read_only=True)
-        self.assertEqual(status["version"], "0.3.5")
+        self.assertEqual(status["version"], "0.3.6")
         recipe = "3D Cinematic Shot (Ashen Core)"
         self.assertEqual(self._invoke("composition_list")["templates"], [
             "Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
@@ -1007,6 +1050,229 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
                 host_db.exists(),
                 "Must never create APP_ROOT/data/app.sqlite3",
             )
+
+    def _audit_shots(self, *shots, **options):
+        comp = dict(composition_id="test", revision=1, fps=30, shots=list(shots))
+        return self.main_mod.pacing_audit(comp, options)
+
+    def test_pacing_srt_malformed_and_precision(self):
+        parse = self.main_mod._parse_srt_cues
+        cue = "1\n00:00:00,000 --> 00:00:01,000\nHi"
+        self.assertEqual(len(parse("\ufeff" + cue + "\r\n \r\n" + cue)), 2)
+        for bad in ("bad", cue.replace("01,000", "60,000"), cue.replace("01,000", "01,0000"),
+                    cue.replace("01,000", "00,000"), cue + "\n" + cue):
+            with self.subTest(bad=bad), self.assertRaises(self.main_mod.Problem):
+                parse(cue + "\n\n" + bad)
+        with self.assertRaises(self.main_mod.Problem):
+            parse((cue + "\n\n") * 501)
+        for item in (dict(start_seconds=0, end_seconds=0.0001, text="Hi"), dict(start_seconds=0, end_seconds=1)):
+            with self.assertRaises(self.main_mod.Problem):
+                self._audit_shots(srt_cues=[item])
+
+    def test_pacing_fastest_cue_and_explicit_silence(self):
+        shot = dict(shot_id="a", title="Internal label", narration="   ", start_frame=0, duration_frames=120)
+        self.assertEqual(self._audit_shots(shot)["metrics"]["total_words"], 0)
+        with self.assertRaises(self.main_mod.Problem):
+            self._audit_shots(dict(shot, duration_frames=0))
+        cues = "00:00:00,000 --> 00:00:00,500\none two\n\n00:00:00,500 --> 00:00:00,600\ncaf\u00e9 l\u2019art three"
+        for frames in (30, 120):
+            m = self._audit_shots(dict(shot, duration_frames=frames), srt_text=cues)["metrics"]
+            self.assertEqual((m["total_words"], m["peak_wpm"], m["rushed_shots"]), (5, 1800, 1))
+
+    def test_pacing_interpolated_motion_and_flat_tail(self):
+        for end, span in ((100, 0), (30, 7), (20, 8)):
+            keys = [dict(property="cameraZoom", time_pct=t, value=v) for t, v in ((0, 1), (end, 2), (100, 2))]
+            audit = self._audit_shots(dict(shot_id="a", start_frame=0, duration_frames=300, keyframes=keys))
+            self.assertEqual(audit["per_shot"][0]["max_static_span_seconds"], span)
+            self.assertEqual(audit["metrics"]["static_hold_shots"], int(span > 7))
+
+    def test_pacing_incoming_transition_and_single_frame_cap(self):
+        a = dict(shot_id="a", start_frame=0, duration_frames=60, transition_seconds=1)
+        b = dict(shot_id="b", start_frame=60, duration_frames=30, transition_seconds=0)
+        report = self._audit_shots(a, b)
+        self.assertEqual(report["metrics"]["transition_overflows"], 1)
+        self.assertEqual(report["issues"][0]["metric_value"], 1)
+        tiny = self._audit_shots(dict(a, duration_frames=1))
+        self.assertLess(tiny["adjustments"][0]["suggested_transition_seconds"], 1 / 30)
+
+    def test_pacing_large_report_preserves_totals(self):
+        shots = [dict(shot_id=str(i), title="Testing a very fast shot", start_frame=i * 10,
+                      duration_frames=10) for i in range(40)]
+        report = self._audit_shots(*shots)
+        self.main_mod.check_size(dict(ok=True, **report))
+        self.assertEqual(report["metrics"]["rushed_shots"], 40)
+        self.assertTrue(report["metrics"]["details_truncated"])
+
+    def test_pacing_audit_clean_and_read_only(self) -> None:
+        comp_id, rev, _ = self._create_sample_composition("Well Paced Reel")
+        s1 = self._invoke(
+            "shot_edit",
+            {
+                "composition_id": comp_id,
+                "expected_revision": rev,
+                "operation": "add",
+                "shot": {
+                    "shot_id": "intro",
+                    "title": "Intro",
+                    "start_frame": 0,
+                    "duration_frames": 240,
+                    "narration": "Build crisp launch videos directly from code in sixty frames per second.",
+                    "transition_seconds": 0.4,
+                    "camera": {"zoom_from": 0.95, "zoom_to": 1.05},
+                },
+            },
+        )
+        self.assertTrue(s1["ok"], s1)
+        s2 = self._invoke(
+            "shot_edit",
+            {
+                "composition_id": comp_id,
+                "expected_revision": s1["revision"],
+                "operation": "add",
+                "shot": {
+                    "shot_id": "demo",
+                    "title": "Live Demo",
+                    "start_frame": 240,
+                    "duration_frames": 240,
+                    "narration": "Preview edits instantly and export zero CDN HTML motion packages.",
+                    "transition_seconds": 0.4,
+                    "camera": {"zoom_from": 1.0, "zoom_to": 1.08},
+                },
+            },
+        )
+        self.assertTrue(s2["ok"], s2)
+
+        audit = self._invoke("pacing_audit", {"composition_id": comp_id}, read_only=True)
+        self.assertTrue(audit["ok"], audit)
+        self.assertTrue(audit["ready"])
+        self.assertEqual(audit["score"], 100)
+        self.assertEqual(audit["grade"], "A")
+        self.assertEqual(audit["metrics"]["rushed_shots"], 0)
+        self.assertEqual(audit["metrics"]["static_hold_shots"], 0)
+        self.assertEqual(audit["metrics"]["transition_overflows"], 0)
+        self.assertEqual(audit["metrics"]["sync_drift_issues"], 0)
+        self.assertEqual(len(audit["per_shot"]), 2)
+        self.assertEqual(audit["adjustments"], [])
+
+    def test_pacing_audit_flags_rushed_static_hold_transition_overflow_and_sync_drift(self) -> None:
+        comp_id, rev, _ = self._create_sample_composition("Pacing Issues Reel")
+        # Empty composition returns score=0, ready=False with no_shots issue
+        empty_audit = self._invoke("pacing_audit", {"composition_id": comp_id}, read_only=True)
+        self.assertTrue(empty_audit["ok"], empty_audit)
+        self.assertFalse(empty_audit["ready"])
+        self.assertEqual(empty_audit["score"], 0)
+        self.assertEqual(empty_audit["issues"][0]["code"], "no_shots")
+
+        # Shot 1: 2.0s with 11 words -> 330 WPM (rushed >185), plus transition 2.5s >= 2.0s (overflow!)
+        s1 = self._invoke(
+            "shot_edit",
+            {
+                "composition_id": comp_id,
+                "expected_revision": rev,
+                "operation": "add",
+                "shot": {
+                    "shot_id": "fast-shot",
+                    "title": "Rushed Hook",
+                    "start_frame": 0,
+                    "duration_frames": 120,
+                    "transition_seconds": 2.5,
+                    "camera": {"zoom_from": 1.0, "zoom_to": 1.0},
+                    "layers": [
+                        {
+                            "id": "l1",
+                            "type": "text",
+                            "text": "One two three four five six seven eight nine ten eleven",
+                        }
+                    ],
+                },
+            },
+        )
+        self.assertTrue(s1["ok"], s1)
+        # Shot 2: 9.0s completely static (no camera zoom, no keyframes) -> long static hold (>7.0s)
+        s2 = self._invoke(
+            "shot_edit",
+            {
+                "composition_id": comp_id,
+                "expected_revision": s1["revision"],
+                "operation": "add",
+                "shot": {
+                    "shot_id": "static-shot",
+                    "title": "Long Static Hold",
+                    "start_frame": 120,
+                    "duration_frames": 540,
+                    "camera": {"zoom_from": 1.0, "zoom_to": 1.0},
+                    "layers": [{"id": "l2", "type": "text", "text": "Static diagram slide"}],
+                },
+            },
+        )
+        self.assertTrue(s2["ok"], s2)
+
+        # Attach beats that do not align with the 2.0s cut (beat at 1.4s -> 0.6s drift > 0.35s)
+        beats = self._invoke(
+            "beat_sync_attach",
+            {
+                "composition_id": comp_id,
+                "expected_revision": s2["revision"],
+                "bpm": 120,
+                "timestamps": [0.0, 1.4, 3.0],
+                "snap_cuts": False,
+            },
+        )
+        self.assertTrue(beats["ok"], beats)
+
+        # Supply SRT where cue #1 rushes + straddles the 2.0s cut and cue #2 runs past 11.0s visual end!
+        srt_text = (
+            "1\n"
+            "00:00:00,000 --> 00:00:02,800\n"
+            "Rapid fire launch narration packing way too many spoken words across the first visual cut boundary.\n\n"
+            "2\n"
+            "00:00:03,000 --> 00:00:12,500\n"
+            "And this closing caption continues past the end of the visual sequence.\n"
+        )
+        res = self._invoke(
+            "pacing_audit",
+            {"composition_id": comp_id, "srt_text": srt_text},
+            read_only=True,
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(res["ready"])
+        self.assertLess(res["score"], 60)
+        codes = {issue["code"] for issue in res["issues"]}
+        self.assertIn("rushed_narration", codes)
+        self.assertIn("long_static_hold", codes)
+        self.assertIn("transition_overflow", codes)
+        self.assertIn("audio_visual_sync_drift", codes)
+        self.assertIn("beat_sync_drift", codes)
+        self.assertIn("audio_outlives_visual", codes)
+        self.assertGreaterEqual(res["metrics"]["rushed_shots"], 1)
+        self.assertEqual(res["metrics"]["static_hold_shots"], 1)
+        self.assertEqual(res["metrics"]["transition_overflows"], 1)
+        self.assertGreaterEqual(res["metrics"]["sync_drift_issues"], 2)
+        self.assertGreaterEqual(len(res["adjustments"]), 2)
+
+        # Verify structured srt_cues & shot_narrations also work and invalid SRT rejects cleanly (400)
+        structured = self._invoke(
+            "pacing_audit",
+            {
+                "composition_id": comp_id,
+                "srt_cues": [
+                    {"start_seconds": 0.0, "end_seconds": 2.0, "text": "Clean four word intro.", "shot_id": "fast-shot"}
+                ],
+                "shot_narrations": [
+                    {"shot_id": "fast-shot", "text": "Short line", "transition_seconds": 0.25}
+                ],
+            },
+            read_only=True,
+        )
+        self.assertTrue(structured["ok"], structured)
+        self.assertEqual(structured["metrics"]["transition_overflows"], 0)
+
+        bad_srt = self._invoke(
+            "pacing_audit",
+            {"composition_id": comp_id, "srt_text": "not valid srt timestamps"},
+            read_only=True,
+        )
+        self._assert_error_response(bad_srt, expected_status=400)
 
 
 def _make_tar_gz_bytes(entries: list[tuple[str, bytes | str, str]]) -> bytes:

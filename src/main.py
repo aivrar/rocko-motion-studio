@@ -34,7 +34,7 @@ RECIPES = [
     "3D Cinematic Shot (Ashen Core)",
 ]
 EXTERNAL = _backends.LEGACY_EXTERNAL
-READ = {"composition_list", "composition_get", "preflight", "runtime_status"}
+READ = {"composition_list", "composition_get", "preflight", "runtime_status", "pacing_audit"}
 EXPORT = {"export_html_motion", "render_plan", "vme_handoff"}
 EDIT = {"composition_create", "brag_from_repo", "brand_kit_save", "shot_edit", "beat_sync_attach"}
 RUNTIME_ADMIN = {"backend_install", "backend_remove"}
@@ -46,8 +46,11 @@ def encoded(obj):
     return json.dumps(obj, allow_nan=False, sort_keys=True).encode()
 
 
+RESPONSE_LIMIT = 35000
+
+
 def check_size(result):
-    if len(encoded(result)) >= 35000:
+    if len(encoded(result)) >= RESPONSE_LIMIT:
         raise Problem("Composition exceeds the response budget", 413)
     return result
 
@@ -550,6 +553,610 @@ def preflight(c, roots, data_dir=None):
     return dict(ready=not issues, issues=issues[:40], render_backends=engines(data_dir))
 
 
+_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+_HTML_TAG_RE = re.compile(r"<[^<>]+>")
+_SRT_TIME_RE = re.compile(
+    r"^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})(?:\s+X1:\d+\s+X2:\d+\s+Y1:\d+\s+Y2:\d+)?$"
+)
+
+
+def _srt_ts_to_seconds(h, m, s, ms):
+    if int(m) >= 60 or int(s) >= 60:
+        raise Problem("SRT cue has invalid timestamps", 400)
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+
+def _count_words(text):
+    cleaned = _HTML_TAG_RE.sub(" ", str(text or ""))
+    return len(_WORD_RE.findall(cleaned))
+
+
+def _parse_srt_cues(srt_text):
+    if not isinstance(srt_text, str):
+        raise Problem("srt_text must be a string", 400)
+    if len(srt_text.encode("utf-8")) > 40_000:
+        raise Problem("srt_text exceeds 40000 bytes", 413)
+    raw = srt_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return []
+    blocks = re.split(r"\n(?:[ \t]*\n)+", raw)
+    cues = []
+    for block in blocks:
+        lines = [line.strip() for line in block.split("\n") if line.strip()]
+        if not lines:
+            continue
+        time_idx = -1
+        match = None
+        for idx, line in enumerate(lines[:2]):
+            m = _SRT_TIME_RE.match(line)
+            if m:
+                time_idx = idx
+                match = m
+                break
+        if match is None or (time_idx and not lines[0].isdigit()) or any(
+            "-->" in line for line in lines[time_idx + 1:]
+        ):
+            raise Problem("Malformed SRT timing block", 400)
+        start_s = _srt_ts_to_seconds(*match.groups()[:4])
+        end_s = _srt_ts_to_seconds(*match.groups()[4:])
+        if end_s <= start_s or end_s > 3600.0:
+            raise Problem("SRT cue has invalid timestamps", 400)
+        cue_text = " ".join(lines[time_idx + 1 :]).strip()
+        cues.append({
+            "index": len(cues) + 1,
+            "start_seconds": round(start_s, 3),
+            "end_seconds": round(end_s, 3),
+            "text": cue_text,
+            "shot_id": None,
+        })
+        if len(cues) > 500:
+            raise Problem("SRT exceeds 500 cue limit", 400)
+    return cues
+
+
+def _normalize_srt_cues(raw_cues):
+    if not isinstance(raw_cues, list):
+        raise Problem("srt_cues must be an array", 400)
+    if len(raw_cues) > 500:
+        raise Problem("srt_cues exceeds 500 cue limit", 400)
+    cues = []
+    for idx, entry in enumerate(raw_cues, 1):
+        if not isinstance(entry, dict):
+            raise Problem("Each srt_cues item must be an object", 400)
+        start_s = float(number(entry.get("start_seconds"), 0, 3600))
+        end_s = float(number(entry.get("end_seconds"), 0, 3600))
+        if round(end_s, 3) <= round(start_s, 3):
+            raise Problem("SRT cue end_seconds must exceed start_seconds", 400)
+        text = entry.get("text")
+        if not isinstance(text, str):
+            raise Problem("SRT cue text must be a string", 400)
+        shot_id = entry.get("shot_id")
+        if shot_id is not None and not isinstance(shot_id, str):
+            raise Problem("SRT cue shot_id must be a string", 400)
+        cues.append({
+            "index": idx,
+            "start_seconds": round(start_s, 3),
+            "end_seconds": round(end_s, 3),
+            "text": text.strip(),
+            "shot_id": shot_id,
+        })
+    cues.sort(key=lambda item: (item["start_seconds"], item["end_seconds"]))
+    return cues
+
+
+def _shot_visual_change_span(shot, duration_s, fps):
+    camera = shot.get("camera")
+    has_camera_motion = False
+    if isinstance(camera, dict):
+        zf = camera.get("zoom_from", 1.0)
+        zt = camera.get("zoom_to", 1.0)
+        px = camera.get("pan_x", 0.0)
+        py = camera.get("pan_y", 0.0)
+        if (
+            (isinstance(zf, (int, float)) and isinstance(zt, (int, float)) and abs(zt - zf) >= 0.04)
+            or (isinstance(px, (int, float)) and abs(px) >= 2)
+            or (isinstance(py, (int, float)) and abs(py) >= 2)
+        ):
+            has_camera_motion = True
+
+    if has_camera_motion:
+        return True, 0.0
+
+    # Interpolation changes the picture throughout each nonconstant segment.
+    tracks = {}
+    for kf in shot.get("keyframes", []):
+        if not isinstance(kf, dict) or type(kf.get("value")) not in (int, float):
+            continue
+        prop = kf.get("property")
+        if prop not in ("cameraZoom", "zoom", "titleY", "opacity", "rotation", "accentSweep", "x", "y"):
+            continue
+        pct = kf.get("time_pct", kf.get("t", 0))
+        if type(kf.get("frame")) in (int, float):
+            t = kf["frame"] / fps
+        elif type(pct) in (int, float):
+            t = duration_s * min(100, max(0, pct)) / 100
+        else:
+            continue
+        if 0 <= t <= duration_s:
+            tracks.setdefault(prop, {})[t] = kf["value"]
+
+    intervals = []
+    for track in tracks.values():
+        times = sorted(track)
+        intervals.extend((a, b) for a, b in zip(times, times[1:]) if track[a] != track[b])
+    cursor = longest = 0.0
+    for start, end in sorted(intervals):
+        longest = max(longest, start - cursor)
+        cursor = max(cursor, end)
+    return bool(intervals), round(max(longest, duration_s - cursor), 2)
+
+
+def _shot_text_from_doc(shot):
+    if isinstance(shot.get("narration"), str):
+        return shot["narration"].strip(), "narration"
+    if isinstance(shot.get("caption"), str) and shot["caption"].strip():
+        return shot["caption"].strip(), "narration"
+    layer_parts = []
+    for layer in shot.get("layers", []):
+        if isinstance(layer, dict) and isinstance(layer.get("text"), str) and layer["text"].strip():
+            layer_parts.append(layer["text"].strip())
+    if layer_parts:
+        return " ".join(layer_parts), "layers"
+    copy_parts = [
+        shot[k].strip()
+        for k in ("headline", "subtitle")
+        if isinstance(shot.get(k), str) and shot[k].strip()
+    ]
+    if copy_parts:
+        return " ".join(copy_parts), "copy"
+    if isinstance(shot.get("title"), str) and shot["title"].strip():
+        return shot["title"].strip(), "copy"
+    return "", "none"
+
+
+def pacing_audit(c, a):
+    fps = c["fps"]
+    max_wpm = float(number(a.get("max_wpm", 185.0), 60, 400))
+    target_wpm = float(number(a.get("target_wpm", 150.0), 60, 300))
+    max_static_hold = float(number(a.get("max_static_hold_seconds", 7.0), 1.0, 60.0))
+    max_sync_drift = float(number(a.get("max_sync_drift_seconds", 0.35), 0.05, 10.0))
+    default_trans = float(number(a.get("default_transition_seconds", 0.0), 0.0, 10.0))
+
+    cues = []
+    if "srt_text" in a and a["srt_text"] is not None:
+        cues.extend(_parse_srt_cues(a["srt_text"]))
+    if "srt_cues" in a and a["srt_cues"] is not None:
+        cues.extend(_normalize_srt_cues(a["srt_cues"]))
+    cues.sort(key=lambda item: (item["start_seconds"], item["end_seconds"]))
+
+    overrides = {}
+    if "shot_narrations" in a and a["shot_narrations"] is not None:
+        raw_ov = a["shot_narrations"]
+        if not isinstance(raw_ov, list) or len(raw_ov) > 256:
+            raise Problem("shot_narrations must be an array of at most 256 entries", 400)
+        for item in raw_ov:
+            if not isinstance(item, dict) or not isinstance(item.get("shot_id"), str) or not item["shot_id"].strip():
+                raise Problem("Each shot_narrations entry requires shot_id", 400)
+            ov = {}
+            if "text" in item:
+                if not isinstance(item["text"], str):
+                    raise Problem("shot_narrations text must be a string", 400)
+                ov["text"] = item["text"].strip()
+            if "transition_seconds" in item:
+                ov["transition_seconds"] = float(number(item["transition_seconds"], 0.0, 30.0))
+            overrides[item["shot_id"]] = ov
+
+    ordered_shots = [
+        shot for _, shot in sorted(enumerate(c.get("shots", [])), key=lambda pair: (pair[1]["start_frame"], pair[0]))
+    ]
+    issues = []
+    adjustments = []
+    per_shot = []
+
+    if not ordered_shots:
+        issues.append({
+            "code": "no_shots",
+            "severity": "critical",
+            "shot_id": "",
+            "message": "Composition has no shots to audit.",
+            "metric_value": 0.0,
+            "threshold": 1.0,
+            "suggestion": "Add at least one shot via shot_edit before running pacing_audit.",
+        })
+        return {
+            "composition_id": c["composition_id"],
+            "revision": c["revision"],
+            "fps": fps,
+            "score": 0,
+            "grade": "F",
+            "ready": False,
+            "metrics": {
+                "shot_count": 0,
+                "total_words": 0,
+                "overall_wpm": 0.0,
+                "peak_wpm": 0.0,
+                "rushed_shots": 0,
+                "static_hold_shots": 0,
+                "transition_overflows": 0,
+                "sync_drift_issues": 0,
+                "max_sync_drift_seconds": 0.0,
+                "visual_duration_seconds": 0.0,
+                "narration_duration_seconds": round(max((q["end_seconds"] for q in cues), default=0.0), 2),
+                "srt_cue_count": len(cues),
+                "critical_count": 1,
+                "warning_count": 0,
+            },
+            "per_shot": [],
+            "issues": issues,
+            "adjustments": [],
+            "thresholds": {
+                "max_wpm": max_wpm,
+                "target_wpm": target_wpm,
+                "max_static_hold_seconds": max_static_hold,
+                "max_sync_drift_seconds": max_sync_drift,
+                "default_transition_seconds": default_trans,
+            },
+        }
+
+    # Map SRT cues to shots by explicit shot_id or maximum temporal overlap
+    shot_windows = []
+    for shot in ordered_shots:
+        if shot["duration_frames"] <= 0:
+            raise Problem("Shot duration must be positive", 400)
+        s_start = shot["start_frame"] / fps
+        s_dur = shot["duration_frames"] / fps
+        shot_windows.append((shot, s_start, s_start + s_dur, s_dur))
+
+    cues_by_shot = {shot["shot_id"]: [] for shot in ordered_shots}
+    straddle_flags = []
+    for cue in cues:
+        cs, ce = cue["start_seconds"], cue["end_seconds"]
+        if cue.get("shot_id") and cue["shot_id"] in cues_by_shot:
+            cues_by_shot[cue["shot_id"]].append(cue)
+        else:
+            best_sid = None
+            best_overlap = 0.0
+            for shot, ws, we, _ in shot_windows:
+                overlap = max(0.0, min(ce, we) - max(cs, ws))
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_sid = shot["shot_id"]
+            if best_sid is not None and best_overlap > 0.0:
+                cues_by_shot[best_sid].append(cue)
+
+        # Detect audio cues bleeding across a visual cut boundary
+        for idx in range(len(shot_windows) - 1):
+            cut_t = shot_windows[idx][2]
+            before = cut_t - cs
+            after = ce - cut_t
+            if before > max_sync_drift and after > max_sync_drift:
+                drift_val = round(min(before, after), 2)
+                straddle_flags.append((shot_windows[idx][0]["shot_id"], cut_t, drift_val, cue["index"]))
+
+    beat_times = [
+        float(b["time_seconds"])
+        for b in c.get("beat_cues", [])
+        if isinstance(b, dict) and isinstance(b.get("time_seconds"), (int, float))
+    ]
+
+    total_words = 0
+    total_visual_s = 0.0
+    peak_wpm = 0.0
+    rushed_shots = 0
+    static_hold_shots = 0
+    transition_overflows = 0
+    sync_drift_issues = 0
+    max_drift_observed = 0.0
+    prev_trans_s = 0.0
+
+    for shot_idx, (shot, s_start, s_end, s_dur) in enumerate(shot_windows):
+        sid = shot["shot_id"]
+        title = str(shot.get("title") or sid)
+        total_visual_s += s_dur
+        flags = []
+        shot_drift = 0.0
+
+        ov = overrides.get(sid, {})
+        shot_cues = cues_by_shot.get(sid, [])
+        if "text" in ov:
+            narration_text, text_source = ov["text"], "override"
+        elif shot_cues:
+            narration_text = " ".join(q["text"] for q in shot_cues if q["text"]).strip()
+            text_source = "srt"
+        else:
+            narration_text, text_source = _shot_text_from_doc(shot)
+
+        word_count = _count_words(narration_text)
+        total_words += word_count
+        wpm = round((word_count / s_dur) * 60.0, 1) if s_dur > 0 else 0.0
+        peak_wpm = max(peak_wpm, wpm)
+
+        # 1. Rushed narration check (> max_wpm)
+        suggested_dur = s_dur
+        adj_reasons = []
+        adj_action = None
+        if word_count > 0 and wpm > max_wpm:
+            rushed_shots += 1
+            flags.append("rushed_narration")
+            sev = "critical" if wpm > max_wpm + 35.0 else "warning"
+            ideal_dur = round(max(s_dur + 0.5, (word_count / target_wpm) * 60.0), 2)
+            suggested_dur = max(suggested_dur, ideal_dur)
+            adj_reasons.append(f"Narration is {wpm} WPM (>{max_wpm:.0f} WPM); extend to ~{ideal_dur:.2f}s for {target_wpm:.0f} WPM.")
+            adj_action = "extend_shot"
+            issues.append({
+                "code": "rushed_narration",
+                "severity": sev,
+                "shot_id": sid,
+                "message": f"Shot '{title}' narration runs at {wpm} WPM ({word_count} words in {s_dur:.2f}s), exceeding {max_wpm:.0f} WPM.",
+                "metric_value": wpm,
+                "threshold": max_wpm,
+                "suggestion": f"Extend shot to {ideal_dur:.2f}s ({round(ideal_dur * fps)}f) or trim copy to <= {int(s_dur * target_wpm / 60)} words.",
+            })
+        # Report the fastest cue once per shot, even when the shot itself rushes.
+        fastest = None
+        for q in shot_cues:
+            q_dur = q["end_seconds"] - q["start_seconds"]
+            q_words = _count_words(q["text"])
+            q_wpm = round(q_words * 60 / q_dur, 1)
+            if fastest is None or q_wpm > fastest[0]:
+                fastest = (q_wpm, q, q_words, q_dur)
+        if fastest:
+            peak_wpm = max(peak_wpm, fastest[0])
+        if fastest and fastest[0] > max_wpm and wpm <= max_wpm:
+            q_wpm, q, q_words, q_dur = fastest
+            rushed_shots += 1
+            flags.append("rushed_narration")
+            sev = "critical" if q_wpm > max_wpm + 35.0 else "warning"
+            ideal_q_dur = round((q_words / target_wpm) * 60.0, 2)
+            extra = max(0.25, ideal_q_dur - q_dur)
+            suggested_dur = max(suggested_dur, round(s_dur + extra, 2))
+            adj_reasons.append(f"SRT cue #{q['index']} speaks at {q_wpm} WPM; add ~{extra:.2f}s breathing room.")
+            adj_action = adj_action or "extend_shot"
+            issues.append({
+                "code": "rushed_narration",
+                "severity": sev,
+                "shot_id": sid,
+                "message": f"SRT cue #{q['index']} in '{title}' runs at {q_wpm} WPM ({q_words} words in {q_dur:.2f}s).",
+                "metric_value": q_wpm,
+                "threshold": max_wpm,
+                "suggestion": f"Slow cue #{q['index']} to ~{ideal_q_dur:.2f}s and extend '{title}' to {suggested_dur:.2f}s.",
+            })
+
+        # 2. Long static hold check (> max_static_hold_seconds without visual change)
+        has_visual_change, static_span = _shot_visual_change_span(shot, s_dur, fps)
+        if static_span > max_static_hold:
+            static_hold_shots += 1
+            flags.append("long_static_hold")
+            sev = "critical" if static_span > max_static_hold * 2.0 else "warning"
+            if word_count == 0 or wpm <= target_wpm * 0.8:
+                trim_target = round(max_static_hold - 0.5, 2)
+                if suggested_dur == s_dur:
+                    suggested_dur = min(suggested_dur, trim_target)
+                    adj_action = adj_action or "trim_or_animate"
+            else:
+                adj_action = adj_action or "add_visual_beat"
+            mid_s = round(s_dur / 2.0, 2)
+            adj_reasons.append(f"Static hold of {static_span:.2f}s (>{max_static_hold:.1f}s); add camera push/keyframe near {mid_s:.2f}s or split shot.")
+            issues.append({
+                "code": "long_static_hold",
+                "severity": sev,
+                "shot_id": sid,
+                "message": f"Shot '{title}' holds visually static for {static_span:.2f}s (limit {max_static_hold:.1f}s).",
+                "metric_value": static_span,
+                "threshold": max_static_hold,
+                "suggestion": f"Add a mid-shot keyframe or camera zoom around {mid_s:.2f}s, or trim/split the shot under {max_static_hold:.1f}s.",
+            })
+
+        # 3. Transition duration overflow (transition >= shot duration)
+        if "transition_seconds" in ov:
+            trans_s = ov["transition_seconds"]
+        elif isinstance(shot.get("transition_seconds"), (int, float)) and not isinstance(shot.get("transition_seconds"), bool):
+            trans_s = float(shot["transition_seconds"])
+        elif isinstance(shot.get("transition_frames"), int) and not isinstance(shot.get("transition_frames"), bool):
+            trans_s = shot["transition_frames"] / fps
+        elif isinstance(shot.get("transition"), dict) and isinstance(shot["transition"].get("duration_seconds"), (int, float)):
+            trans_s = float(shot["transition"]["duration_seconds"])
+        else:
+            trans_s = default_trans
+
+        suggested_trans = None
+        transition_load = prev_trans_s + trans_s
+        if transition_load >= s_dur:
+            transition_overflows += 1
+            flags.append("transition_overflow")
+            suggested_trans = round(min(0.5, s_dur * 0.25), 2)
+            min_shot_for_trans = round(transition_load + 1.0, 2)
+            suggested_dur = max(suggested_dur, min_shot_for_trans)
+            adj_action = "cap_transition"
+            adj_reasons.append(
+                f"Transitions ({transition_load:.2f}s) overflow shot ({s_dur:.2f}s); cap both to {suggested_trans:.2f}s or extend shot to {min_shot_for_trans:.2f}s."
+            )
+            issues.append({
+                "code": "transition_overflow",
+                "severity": "critical",
+                "shot_id": sid,
+                "message": f"Shot '{title}' transition total ({transition_load:.2f}s) meets or exceeds shot duration ({s_dur:.2f}s).",
+                "metric_value": round(transition_load, 2),
+                "threshold": round(s_dur, 2),
+                "suggestion": f"Cap each transition to <= {suggested_trans:.2f}s or extend shot duration to >= {min_shot_for_trans:.2f}s.",
+            })
+        prev_trans_s = trans_s
+
+        # 4. Audio-to-visual sync drift (SRT cues & beat grid)
+        if shot_cues:
+            cue_start = min(q["start_seconds"] for q in shot_cues)
+            cue_end = max(q["end_seconds"] for q in shot_cues)
+            onset_drift = abs(cue_start - s_start)
+            overhang_drift = max(0.0, cue_end - s_end)
+            cue_drift = round(max(onset_drift, overhang_drift), 2)
+            if cue_drift > max_sync_drift:
+                shot_drift = max(shot_drift, cue_drift)
+                max_drift_observed = max(max_drift_observed, cue_drift)
+                sync_drift_issues += 1
+                flags.append("audio_visual_sync_drift")
+                sev = "critical" if cue_drift > 1.5 else "warning"
+                if overhang_drift > max_sync_drift:
+                    needed = round(cue_end - s_start, 2)
+                    suggested_dur = max(suggested_dur, needed)
+                    adj_reasons.append(f"Narration overhangs cut by {overhang_drift:.2f}s; extend shot to {needed:.2f}s.")
+                    adj_action = adj_action or "align_cut"
+                else:
+                    adj_reasons.append(f"Narration onset drifts {onset_drift:.2f}s from shot start; align cut or cue start.")
+                    adj_action = adj_action or "align_cut"
+                issues.append({
+                    "code": "audio_visual_sync_drift",
+                    "severity": sev,
+                    "shot_id": sid,
+                    "message": f"Shot '{title}' narration drifts {cue_drift:.2f}s from visual bounds ({s_start:.2f}s–{s_end:.2f}s).",
+                    "metric_value": cue_drift,
+                    "threshold": max_sync_drift,
+                    "suggestion": f"Align shot '{title}' boundary within +/-{max_sync_drift:.2f}s of narration cue ({cue_start:.2f}s–{cue_end:.2f}s).",
+                })
+
+        if beat_times and shot_idx > 0:
+            nearest_beat = min(beat_times, key=lambda bt: abs(bt - s_start))
+            beat_drift = round(abs(s_start - nearest_beat), 2)
+            if beat_drift > max_sync_drift:
+                shot_drift = max(shot_drift, beat_drift)
+                max_drift_observed = max(max_drift_observed, beat_drift)
+                sync_drift_issues += 1
+                flags.append("beat_sync_drift")
+                adj_reasons.append(f"Shot cut at {s_start:.2f}s is {beat_drift:.2f}s off nearest beat ({nearest_beat:.2f}s).")
+                adj_action = adj_action or "align_cut"
+                issues.append({
+                    "code": "beat_sync_drift",
+                    "severity": "warning",
+                    "shot_id": sid,
+                    "message": f"Shot '{title}' cut at {s_start:.2f}s drifts {beat_drift:.2f}s from nearest beat ({nearest_beat:.2f}s).",
+                    "metric_value": beat_drift,
+                    "threshold": max_sync_drift,
+                    "suggestion": "Run beat_sync_attach with snap_cuts=true to lock cuts onto beat boundaries.",
+                })
+
+        shot_status = "fail" if any(f in ("transition_overflow",) for f in flags) or any(
+            i["shot_id"] == sid and i["severity"] == "critical" for i in issues
+        ) else ("warn" if flags else "ok")
+
+        per_shot.append({
+            "shot_id": sid,
+            "title": title[:80],
+            "start_seconds": round(s_start, 2),
+            "duration_seconds": round(s_dur, 2),
+            "duration_frames": shot["duration_frames"],
+            "word_count": word_count,
+            "wpm": wpm,
+            "text_source": text_source,
+            "has_visual_change": has_visual_change,
+            "max_static_span_seconds": static_span,
+            "transition_seconds": round(trans_s, 2),
+            "sync_drift_seconds": round(shot_drift, 2),
+            "status": shot_status,
+            "flags": flags,
+        })
+
+        if adj_reasons:
+            delta_s = round(suggested_dur - s_dur, 2)
+            adj = {
+                "shot_id": sid,
+                "title": title[:80],
+                "current_duration_seconds": round(s_dur, 2),
+                "suggested_duration_seconds": round(suggested_dur, 2),
+                "delta_seconds": delta_s,
+                "suggested_duration_frames": max(1, round(suggested_dur * fps)),
+                "action": adj_action or "adjust_timing",
+                "reason": " ".join(adj_reasons)[:220],
+            }
+            if suggested_trans is not None:
+                adj["suggested_transition_seconds"] = suggested_trans
+            adjustments.append(adj)
+
+    # Record cut-straddling SRT cues not already surfaced
+    reported_drift_shots = {i["shot_id"] for i in issues if i["code"] == "audio_visual_sync_drift"}
+    for straddle_sid, cut_t, drift_val, cue_idx in straddle_flags:
+        max_drift_observed = max(max_drift_observed, drift_val)
+        if straddle_sid not in reported_drift_shots:
+            sync_drift_issues += 1
+            reported_drift_shots.add(straddle_sid)
+            issues.append({
+                "code": "audio_visual_sync_drift",
+                "severity": "critical" if drift_val > 1.5 else "warning",
+                "shot_id": straddle_sid,
+                "message": f"SRT cue #{cue_idx} straddles cut at {cut_t:.2f}s by {drift_val:.2f}s.",
+                "metric_value": drift_val,
+                "threshold": max_sync_drift,
+                "suggestion": f"Shift the cut at {cut_t:.2f}s to align with the end of SRT cue #{cue_idx}.",
+            })
+
+    # Check if SRT audio runs past visual timeline end
+    visual_end_s = max((we for _, _, we, _ in shot_windows), default=0.0)
+    srt_end_s = max((q["end_seconds"] for q in cues), default=0.0)
+    if cues and srt_end_s > visual_end_s + max_sync_drift:
+        tail_drift = round(srt_end_s - visual_end_s, 2)
+        max_drift_observed = max(max_drift_observed, tail_drift)
+        sync_drift_issues += 1
+        last_shot = ordered_shots[-1]
+        issues.append({
+            "code": "audio_outlives_visual",
+            "severity": "critical",
+            "shot_id": last_shot["shot_id"],
+            "message": f"Narration audio ends at {srt_end_s:.2f}s, {tail_drift:.2f}s past visual end ({visual_end_s:.2f}s).",
+            "metric_value": tail_drift,
+            "threshold": max_sync_drift,
+            "suggestion": f"Extend composition and final shot '{last_shot.get('title', last_shot['shot_id'])}' by {tail_drift:.2f}s.",
+        })
+
+    critical_count = sum(1 for i in issues if i["severity"] == "critical")
+    warning_count = sum(1 for i in issues if i["severity"] == "warning")
+    score = max(0, min(100, 100 - critical_count * 18 - warning_count * 9))
+    grade = "A" if score >= 90 else ("B" if score >= 80 else ("C" if score >= 70 else ("D" if score >= 55 else "F")))
+    ready = score >= 75 and critical_count == 0
+    overall_wpm = round((total_words / total_visual_s) * 60.0, 1) if total_visual_s > 0 else 0.0
+
+    report = {
+        "composition_id": c["composition_id"],
+        "revision": c["revision"],
+        "fps": fps,
+        "score": score,
+        "grade": grade,
+        "ready": ready,
+        "metrics": {
+            "shot_count": len(ordered_shots),
+            "total_words": total_words,
+            "overall_wpm": overall_wpm,
+            "peak_wpm": round(peak_wpm, 1),
+            "rushed_shots": rushed_shots,
+            "static_hold_shots": static_hold_shots,
+            "transition_overflows": transition_overflows,
+            "sync_drift_issues": sync_drift_issues,
+            "max_sync_drift_seconds": round(max_drift_observed, 2),
+            "visual_duration_seconds": round(visual_end_s, 2),
+            "narration_duration_seconds": round(srt_end_s if cues else total_visual_s, 2),
+            "srt_cue_count": len(cues),
+            "critical_count": critical_count,
+            "warning_count": warning_count,
+        },
+        "per_shot": per_shot[:40],
+        "issues": issues[:40],
+        "adjustments": adjustments[:40],
+        "thresholds": {
+            "max_wpm": max_wpm,
+            "target_wpm": target_wpm,
+            "max_static_hold_seconds": max_static_hold,
+            "max_sync_drift_seconds": max_sync_drift,
+            "default_transition_seconds": default_trans,
+        },
+    }
+    # Keep aggregate metrics complete when the detail rows exceed the host budget.
+    rows = (report["per_shot"], report["issues"], report["adjustments"])
+    report["metrics"]["details_truncated"] = False
+    while len(encoded({"ok": True, **report})) >= RESPONSE_LIMIT:
+        max(rows, key=len).pop()
+    report["metrics"]["details_truncated"] = any(
+        len(sent) < len(full) for sent, full in zip(rows, (per_shot, issues, adjustments))
+    )
+    return report
+
+
 PLAYER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Motion playback</title>
 <style>body{margin:0;background:#10141d;color:white;font:16px system-ui}canvas{display:block;max-width:100vw;max-height:90vh;margin:auto}input{width:65vw}</style></head><body>
 <canvas></canvas><button>Play</button><input type="range" min="0" step="1" aria-label="Timeline frame">
@@ -869,6 +1476,8 @@ def dispatch(tool, a, ctx):
                 return response(c)
             if tool == "preflight":
                 return {**preflight(c, roots, data_dir), "revision": c["revision"]}
+            if tool == "pacing_audit":
+                return pacing_audit(c, a)
             if tool == "shot_edit" and "expected_revision" not in a:
                 raise Problem("expected_revision required")
             if "expected_revision" in a and (

@@ -153,10 +153,11 @@
 
       <aside class="panel panel-right" aria-label="Inspector and Pipeline">
         <div class="tab-bar" role="tablist" aria-label="Inspector sections">
-          <button id="tab-btn-shot" class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="shot">Shot &amp; Cues</button>
-          <button id="tab-btn-brand" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brand">Brand Kit</button>
-          <button id="tab-btn-beat" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="beat">Beat-Sync</button>
-          <button id="tab-btn-export" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="export">Export &amp; VME</button>
+          <button id="tab-btn-shot" class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="shot">Shot</button>
+          <button id="tab-btn-brand" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brand">Brand</button>
+          <button id="tab-btn-beat" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="beat">Beats</button>
+          <button id="tab-btn-pacing" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="pacing">Pacing</button>
+          <button id="tab-btn-export" class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="export">Export</button>
         </div>
 
         <div id="tab-shot" class="tab-pane active" role="tabpanel">
@@ -380,6 +381,81 @@
           <div class="info-card">
             <h4>Zero-Jitter Cut Alignment</h4>
             <p>Beat markers align shot boundaries cleanly with Rocko DAW stems and VME voiceover tracks.</p>
+          </div>
+        </div>
+
+        <div id="tab-pacing" class="tab-pane" role="tabpanel">
+          <div class="section-header">
+            <h3>Pacing &amp; Narration Sync Audit</h3>
+            <button id="btn-pacing-run" class="btn btn-primary btn-sm" type="button">Run Audit</button>
+          </div>
+
+          <form id="pacing-form" class="inspector-form">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="pacing-max-wpm">Max WPM (Rushed)</label>
+                <input id="pacing-max-wpm" class="text-input mono tabular-nums" type="number" min="60" max="400" step="5" value="185">
+              </div>
+              <div class="form-row">
+                <label for="pacing-max-hold">Max Static Hold (s)</label>
+                <input id="pacing-max-hold" class="text-input mono tabular-nums" type="number" min="1" max="60" step="0.5" value="7.0">
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="pacing-default-trans">Transition (s)</label>
+                <input id="pacing-default-trans" class="text-input mono tabular-nums" type="number" min="0" max="10" step="0.1" value="0.0">
+              </div>
+              <div class="form-row">
+                <label for="pacing-max-drift">Max Sync Drift (s)</label>
+                <input id="pacing-max-drift" class="text-input mono tabular-nums" type="number" min="0.05" max="10" step="0.05" value="0.35">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="pacing-label-row">
+                <label for="pacing-srt-input">Optional SRT Cues (overrides shot copy)</label>
+                <button id="btn-pacing-sample-srt" class="btn btn-ghost btn-sm" type="button">Sample SRT</button>
+              </div>
+              <textarea id="pacing-srt-input" class="textarea-input mono pacing-srt-area" rows="4" placeholder="1&#10;00:00:00,000 --&gt; 00:00:03,500&#10;Ship crisp 60fps launch videos straight from code."></textarea>
+            </div>
+          </form>
+
+          <div id="pacing-score-card" class="pacing-score-card pacing-idle">
+            <div class="pacing-score-readout tabular-nums">
+              <span id="pacing-score-val" class="pacing-score-val">--</span>
+              <span class="pacing-score-denom">/100</span>
+            </div>
+            <div class="pacing-score-meta">
+              <div class="pacing-score-pills">
+                <span id="pacing-grade-pill" class="pill pill-rev tabular-nums">Grade --</span>
+                <span id="pacing-ready-pill" class="pill pill-offline">Not Audited</span>
+              </div>
+              <div id="pacing-summary-line" class="pacing-summary-line">Run audit to measure per-shot WPM, static holds, transitions, and sync drift.</div>
+            </div>
+          </div>
+
+          <div id="pacing-kpi-grid" class="pacing-kpi-grid tabular-nums"></div>
+
+          <div class="divider"></div>
+
+          <div class="section-header">
+            <h3>Per-Shot Pacing Breakdown</h3>
+            <span class="section-hint">Click row to seek</span>
+          </div>
+          <div id="pacing-shot-table" class="pacing-shot-table tabular-nums">
+            <div class="section-hint">No pacing audit run yet.</div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="section-header">
+            <h3>Suggested Timing Adjustments</h3>
+            <span id="pacing-adj-count" class="badge tabular-nums">0</span>
+          </div>
+          <div id="pacing-adjustments-list" class="pacing-adjustments-list tabular-nums">
+            <div class="section-hint">Suggested shot timing fixes will appear here.</div>
           </div>
         </div>
 

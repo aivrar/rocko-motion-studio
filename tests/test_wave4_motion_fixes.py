@@ -552,13 +552,13 @@ class TestWave4MotionFixes(unittest.TestCase):
         self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
     # ------------------------------------------------------------------
-    # Version & schema budget contract (0.3.5, <= 32 output_schema properties)
+    # Version & schema budget contract (0.3.6, <= 32 output_schema properties)
     # ------------------------------------------------------------------
     def test_version_035_and_output_schema_budget(self) -> None:
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.5")
-        self.assertEqual(self.backends_mod.APP_VERSION, "0.3.5")
-        self.assertIn("m['version'] == '0.3.5'", CI_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], "0.3.6")
+        self.assertEqual(self.backends_mod.APP_VERSION, "0.3.6")
+        self.assertIn("m['version'] == '0.3.6'", CI_PATH.read_text(encoding="utf-8"))
         for tool in manifest["tools"]:
             out_props = tool["output_schema"].get("properties") or {}
             self.assertLessEqual(
