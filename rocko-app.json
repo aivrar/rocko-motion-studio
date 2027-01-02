@@ -16,14 +16,13 @@
   "uses_rocko_components": [],
   "app_id": "rocko-motion-studio",
   "name": "Rocko Motion Studio",
-  "version": "0.3.7",
-  "description": "Code-first motion graphics and launch video studio with portable opt-in external render engines.",
+  "version": "0.4.0",
+  "description": "Code-first motion graphics and launch video studio with built-in native MIT render engines.",
   "permissions": [
     "data.read",
     "data.write",
     "workspace.read",
-    "workspace.write",
-    "network"
+    "workspace.write"
   ],
   "ui": {
     "entrypoint": "ui/index.html"
@@ -31,7 +30,7 @@
   "tools": [
     {
       "name": "composition_list",
-      "description": "Browse compositions and shot recipes including 3D Cinematic Shot (Ashen Core).",
+      "description": "Browse compositions and shot recipes including 3D Cinematic Shot (Rocko 3D).",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -973,7 +972,7 @@
     },
     {
       "name": "render_plan",
-      "description": "Write the combined capture and encode plan or an offline external handoff with license disclosure.",
+      "description": "Write the combined capture and encode plan or a native MIT render plan.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -999,6 +998,10 @@
               "hyperframes",
               "ffmpeg",
               "manimgx",
+              "rocko_motion",
+              "rocko_3d",
+              "rocko_montage",
+              "rocko_capture",
               "ashen_core",
               "raea",
               "openmontage",
@@ -1041,6 +1044,9 @@
             "additionalProperties": true
           },
           "backend": {
+            "type": "string"
+          },
+          "migrated_from": {
             "type": "string"
           },
           "license_disclosure": {
@@ -1413,7 +1419,7 @@
     },
     {
       "name": "runtime_status",
-      "description": "Inspect portable storage, SHARED_RUNTIMES, local runtimes, and PATH for opt-in renderers: ashen_core (Apache-2.0/CC-BY-4.0), raea (FSL-1.1-ALv2), openmontage (AGPL-3.0), and bloodshot (MIT).",
+      "description": "Inspect portable storage, SQLite DB health, and built-in native MIT render engines (rocko_motion, rocko_3d, rocko_montage, rocko_capture).",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -1452,12 +1458,22 @@
             "properties": {},
             "additionalProperties": true
           },
+          "native_renderers": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
           "external_renderers": {
             "type": "object",
             "properties": {},
             "additionalProperties": true
           },
           "backends": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "legacy_aliases": {
             "type": "object",
             "properties": {},
             "additionalProperties": true
@@ -1480,12 +1496,11 @@
     },
     {
       "name": "backend_install",
-      "description": "Install an opt-in external render engine (raea, ashen_core, bloodshot, or openmontage) on user consent with explicit accept_license=true, SHA-256 verification, isolated runtimes, and smoke checks.",
+      "description": "Verify built-in native MIT render engines (rocko_motion, rocko_3d, rocko_montage, rocko_capture). External legacy repository downloads are disabled.",
       "handler": "python",
       "permissions": [
         "data.read",
-        "data.write",
-        "network"
+        "data.write"
       ],
       "input_schema": {
         "type": "object",
@@ -1493,6 +1508,10 @@
           "backend": {
             "type": "string",
             "enum": [
+              "rocko_motion",
+              "rocko_3d",
+              "rocko_montage",
+              "rocko_capture",
               "raea",
               "ashen_core",
               "bloodshot",
@@ -1525,6 +1544,9 @@
           "backend": {
             "type": "string"
           },
+          "display_name": {
+            "type": "string"
+          },
           "installed": {
             "type": "boolean"
           },
@@ -1537,69 +1559,26 @@
           "ready": {
             "type": "boolean"
           },
+          "native": {
+            "type": "boolean"
+          },
           "managed": {
             "type": "boolean"
           },
           "shared_runtime": {
             "type": "boolean"
           },
-          "shared_apps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "install_root": {
-            "type": "string"
-          },
-          "installed_path": {
-            "type": "string"
-          },
-          "receipt_path": {
+          "license": {
             "type": "string"
           },
           "version": {
             "type": "string"
           },
-          "release_tag": {
+          "message": {
             "type": "string"
           },
-          "sha256": {
+          "migrated_from": {
             "type": "string"
-          },
-          "upstream_repo": {
-            "type": "string"
-          },
-          "upstream_url": {
-            "type": "string"
-          },
-          "license": {
-            "type": "string"
-          },
-          "license_url": {
-            "type": "string"
-          },
-          "license_text": {
-            "type": "string"
-          },
-          "attribution": {
-            "type": "string"
-          },
-          "notice_files": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "smoke_check": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": true
-          },
-          "receipt": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": true
           },
           "code": {
             "type": "string"
@@ -1612,21 +1591,6 @@
           },
           "error": {
             "type": "string"
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "stdout": {
-            "type": "string"
-          },
-          "stderr": {
-            "type": "string"
-          },
-          "command": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           }
         },
         "required": [
@@ -1637,7 +1601,7 @@
     },
     {
       "name": "backend_remove",
-      "description": "Remove a verified Motion Studio managed installation of an external render engine. Never removes PATH installations and surfaces shared-runtime impact.",
+      "description": "Safely clean up leftover pre-v0.4.0 managed external runtime directories (raea, ashen_core, bloodshot, openmontage). Never removes built-in native MIT renderers or PATH installations.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1649,6 +1613,10 @@
           "backend": {
             "type": "string",
             "enum": [
+              "rocko_motion",
+              "rocko_3d",
+              "rocko_montage",
+              "rocko_capture",
               "raea",
               "ashen_core",
               "bloodshot",
@@ -1668,6 +1636,9 @@
             "type": "boolean"
           },
           "backend": {
+            "type": "string"
+          },
+          "migrated_to": {
             "type": "string"
           },
           "removed": {
@@ -1712,7 +1683,7 @@
     },
     {
       "name": "render_execute",
-      "description": "Render a composition under data/renders/<job_id>/ using an installed external engine (raea, ashen_core, bloodshot, or openmontage) with bounded timeout, output verification, and log capture.",
+      "description": "Render a composition under data/renders/<job_id>/ using a built-in native MIT renderer (rocko_motion, rocko_3d, rocko_montage, or rocko_capture; legacy aliases routed automatically) with bounded timeout, output verification, and log capture.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1729,6 +1700,10 @@
           "backend": {
             "type": "string",
             "enum": [
+              "rocko_motion",
+              "rocko_3d",
+              "rocko_montage",
+              "rocko_capture",
               "raea",
               "ashen_core",
               "bloodshot",
@@ -1789,6 +1764,15 @@
           "backend": {
             "type": "string"
           },
+          "migrated_from": {
+            "type": "string"
+          },
+          "native": {
+            "type": "boolean"
+          },
+          "renderer_used": {
+            "type": "string"
+          },
           "quality": {
             "type": "string"
           },
@@ -1816,9 +1800,6 @@
           "duration_measured": {
             "type": "boolean"
           },
-          "composition_duration_seconds": {
-            "type": "number"
-          },
           "mp4_encoded": {
             "type": "boolean"
           },
@@ -1829,6 +1810,9 @@
             "type": "integer"
           },
           "frames_dir": {
+            "type": "string"
+          },
+          "storyboard_path": {
             "type": "string"
           },
           "project_files": {
@@ -1859,21 +1843,12 @@
           "stderr": {
             "type": "string"
           },
-          "logs_truncated": {
-            "type": "boolean"
-          },
-          "elapsed_seconds": {
-            "type": "number"
-          },
           "license_disclosure": {
             "type": "object",
             "properties": {},
             "additionalProperties": true
           },
           "code": {
-            "type": "string"
-          },
-          "error_code": {
             "type": "string"
           },
           "status": {

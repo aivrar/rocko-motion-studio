@@ -4,7 +4,6 @@ import json
 import math
 import os
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -31,15 +30,17 @@ RECIPES = [
     "Isometric System Diagram",
     "Math/Graph Explainer",
     "Lower-Third / Bumper",
-    "3D Cinematic Shot (Ashen Core)",
+    "3D Cinematic Shot (Rocko 3D)",
 ]
-EXTERNAL = _backends.LEGACY_EXTERNAL
+NATIVE = _backends.NATIVE_ENGINE_SUMMARY
+LEGACY_ALIASES = _backends.LEGACY_BACKEND_ALIASES
 READ = {"composition_list", "composition_get", "preflight", "runtime_status", "pacing_audit"}
 EXPORT = {"export_html_motion", "render_plan", "vme_handoff"}
 EDIT = {"composition_create", "brag_from_repo", "brand_kit_save", "shot_edit", "beat_sync_attach"}
 RUNTIME_ADMIN = {"backend_install", "backend_remove"}
 RENDER_EXEC = {"render_execute"}
-ALL_TOOLS = READ | EDIT | EXPORT | RUNTIME_ADMIN | RENDER_EXEC
+MUTATING_TOOLS = EDIT | EXPORT | RUNTIME_ADMIN | RENDER_EXEC
+ALL_TOOLS = READ | MUTATING_TOOLS
 
 
 def encoded(obj):
@@ -277,9 +278,11 @@ def engines(data_dir=None):
         render_map, _ = _backends.discover_all_engines(data_dir)
         return render_map
     result = {}
-    for key in ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft", *EXTERNAL):
+    for key in ("ffmpeg", "playwright", "hyperframes", "openmotion", "manimgx", "effectcraft"):
         found, _, _ = _backends.safe_which(key)
         result[key] = found
+    for key in NATIVE:
+        result[key] = True
     return result
 
 
@@ -315,10 +318,10 @@ def create(a, roots):
     if aspect not in sizes or not isinstance(size, list) or len(size) != 2:
         raise Problem("Invalid aspect ratio or resolution")
     w, h = a.get("width", size[0]), a.get("height", size[1])
-    if any(type(i) != int or not 1 <= i <= 8192 for i in (w, h)):
+    if any(type(i) is not int or not 1 <= i <= 8192 for i in (w, h)):
         raise Problem("Invalid pixel dimensions")
     fps = a.get("fps", 60)
-    if type(fps) != int or fps not in (30, 60):
+    if type(fps) is not int or fps not in (30, 60):
         raise Problem("FPS must be 30 or 60")
     duration = number(a.get("duration_seconds", a.get("duration", 30)), 1 / fps, 3600)
     cid = a.get("composition_id", uuid.uuid4().hex)
@@ -426,7 +429,7 @@ def edit_shot(c, a):
         order = a.get("order")
         if order is None and old is not None:
             at = a.get("index")
-            if type(at) != int or not 0 <= at < len(shots):
+            if type(at) is not int or not 0 <= at < len(shots):
                 raise Problem("Invalid shot index")
             shots.remove(old)
             shots.insert(at, old)
@@ -471,13 +474,13 @@ def edit_shot(c, a):
         start = old["start_frame"]
     else:
         tail = max((s["start_frame"] + s["duration_frames"] for s in shots), default=0)
-        if type(duration) == int and duration >= 1:
+        if type(duration) is int and duration >= 1:
             start = max(0, min(tail, c["duration_frames"] - duration))
         else:
             start = max(0, min(tail, c["duration_frames"]))
     if (
-        type(start) != int
-        or type(duration) != int
+        type(start) is not int
+        or type(duration) is not int
         or start < 0
         or duration < 1
         or start + duration > c["duration_frames"]
@@ -1246,7 +1249,11 @@ def publish(folder, name, payload):
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
         tmp = Path(stream.name)
     try:
-        tmp.write_bytes(payload)
+        with tmp.open("wb") as out:
+            out.write(payload)
+            out.flush()
+            if len(payload) >= _backends.PAGE_CACHE_EVICT_THRESHOLD_BYTES:
+                _backends._evict_page_cache(out.fileno())
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -1255,7 +1262,7 @@ def publish(folder, name, payload):
 
 def export(tool, c, a, roots, data):
     backend = a.get("backend", "hyperframes") if tool == "render_plan" else None
-    if tool == "render_plan" and backend not in ("hyperframes", "ffmpeg", "manimgx", *EXTERNAL):
+    if tool == "render_plan" and backend not in ("hyperframes", "ffmpeg", "manimgx", *NATIVE, *LEGACY_ALIASES):
         raise Problem("Unknown render backend")
     checks = preflight(c, roots, data)
     if not checks["ready"]:
@@ -1293,15 +1300,18 @@ def export(tool, c, a, roots, data):
         overlays=[dict(shot_id=s["shot_id"], layers=s.get("layers", [])) for s in c["shots"]],
         beat_cues=c["beat_cues"],
     )
+    is_native_backend = backend in NATIVE or backend in LEGACY_ALIASES
     if tool == "vme_handoff":
         payload = encoded(timeline)
         result = {"manifest": timeline}
-    elif backend in EXTERNAL:
-        renderer = EXTERNAL[backend]
-        disclosure = {key: renderer[key] for key in ("repo", "license", "copyright") if key in renderer}
+    elif is_native_backend:
+        canonical, migrated_from = _backends.resolve_backend_name(backend)
+        renderer = NATIVE[canonical]
+        disclosure = {"engine": canonical, "license": "MIT", "native": True}
         plan = dict(
-            backend=backend,
-            mode="external_handoff",
+            backend=canonical,
+            mode="native_mit",
+            native=True,
             task=renderer["task"],
             parameters=dict(
                 width=c["width"],
@@ -1312,12 +1322,16 @@ def export(tool, c, a, roots, data):
                 shots=c["shots"],
                 brand_kit=c["brand_kit"],
             ),
-            planned_output=dict(format="mp4", path=str(safe(folder / f"{backend}.mp4"))),
+            planned_output=dict(format="mp4", path=str(safe(folder / f"{canonical}.mp4"))),
             timeline=timeline,
             license_disclosure=disclosure,
         )
+        if migrated_from is not None:
+            plan["migrated_from"] = migrated_from
         payload = encoded(plan)
-        result = {"plan": plan, "license_disclosure": disclosure}
+        result = {"plan": plan, "backend": canonical, "license_disclosure": disclosure}
+        if migrated_from is not None:
+            result["migrated_from"] = migrated_from
     else:
         plan = dict(
             frame_capture=dict(
@@ -1351,12 +1365,14 @@ def export(tool, c, a, roots, data):
         result = {"plan": plan}
     if len(encoded(result)) > 29000:
         result = {"composition_id": c["composition_id"], "clip_count": len(clips)}
-        if backend in EXTERNAL:
+        if is_native_backend:
             result.update(
-                backend=backend,
+                backend=canonical,
                 license_disclosure=disclosure,
                 planned_output=plan["planned_output"],
             )
+            if migrated_from is not None:
+                result["migrated_from"] = migrated_from
     info = publish(folder, tool + "-" + hashlib.sha256(payload).hexdigest() + ".json", payload)
     return {**result, **info, "output_path": info["path"]}
 
@@ -1382,18 +1398,22 @@ def dispatch(tool, a, ctx):
     data_dir = path.parent
 
     if tool == "backend_install":
-        return _backends.install_backend(
+        res = _backends.install_backend(
             a.get("backend"),
             accept_license=a.get("accept_license"),
             data_dir=data_dir,
             force=a.get("force", False),
             timeout_seconds=a.get("timeout_seconds"),
         )
+        _bump_host_state(host_db, path, tool)
+        return res
     if tool == "backend_remove":
-        return _backends.remove_backend(
+        res = _backends.remove_backend(
             a.get("backend"),
             data_dir=data_dir,
         )
+        _bump_host_state(host_db, path, tool)
+        return res
 
     if tool == "render_execute":
         cid = a.get("composition_id")
@@ -1405,7 +1425,7 @@ def dispatch(tool, a, ctx):
                 raise Problem("Composition not found", 404)
             c = json.loads(row[0])
         if "expected_revision" in a and (
-            type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]
+            type(a["expected_revision"]) is not int or a["expected_revision"] != c["revision"]
         ):
             raise Problem("Revision conflict", 409, current_revision=c["revision"])
         sha = hashlib.sha256(encoded(c)).hexdigest()
@@ -1414,22 +1434,24 @@ def dispatch(tool, a, ctx):
         checks = preflight(c, roots, data_dir)
         if not checks["ready"]:
             raise Problem("Composition failed preflight", 422, issues=checks["issues"])
-        return _backends.execute_render(
+        res = _backends.execute_render(
             c,
             backend=a.get("backend"),
             data_dir=data_dir,
             output_name=a.get("output_name", "out.mp4"),
             tsx_source=a.get("tsx_source"),
             run_check=a.get("run_check", False),
-            quality=a["quality"] if "quality" in a else _backends.DEFAULT_RAEA_QUALITY,
+            quality=a["quality"] if "quality" in a else _backends.DEFAULT_QUALITY,
             timeout_seconds=a.get("timeout_seconds"),
         )
+        _bump_host_state(host_db, path, tool)
+        return res
 
     result = None
     with database(path, tool in EDIT) as db:
         if tool == "runtime_status":
             health = db.execute("PRAGMA quick_check(1)").fetchone()[0] if db else "uninitialized"
-            render_backends, detailed_external = _backends.discover_all_engines(data_dir)
+            render_backends, detailed_native = _backends.discover_all_engines(data_dir)
             shared_dir = _backends.resolve_shared_runtimes_dir(data_dir)
             local_dir = _backends.resolve_local_runtimes_dir(data_dir)
             return dict(
@@ -1440,12 +1462,14 @@ def dispatch(tool, a, ctx):
                 local_runtimes_dir=str(local_dir),
                 db_health=health,
                 render_backends=render_backends,
-                external_renderers=detailed_external,
-                backends=detailed_external,
+                native_renderers=detailed_native,
+                external_renderers=detailed_native,
+                backends=detailed_native,
+                legacy_aliases=dict(LEGACY_ALIASES),
             )
         if tool == "composition_list":
             offset = a.get("offset", 0)
-            if type(offset) != int or offset < 0:
+            if type(offset) is not int or offset < 0:
                 raise Problem("Invalid offset")
             rows = []
             cursor = (
@@ -1500,26 +1524,27 @@ def dispatch(tool, a, ctx):
             if tool == "shot_edit" and "expected_revision" not in a:
                 raise Problem("expected_revision required")
             if "expected_revision" in a and (
-                type(a["expected_revision"]) != int or a["expected_revision"] != c["revision"]
+                type(a["expected_revision"]) is not int or a["expected_revision"] != c["revision"]
             ):
                 raise Problem("Revision conflict", 409, current_revision=c["revision"])
             sha = hashlib.sha256(encoded(c)).hexdigest()
             if "expected_sha256" in a and a["expected_sha256"] != sha:
                 raise Problem("Composition hash conflict", 409, current_sha256=sha)
             if tool in EXPORT:
-                return {**export(tool, c, a, roots, data_dir), "revision": c["revision"]}
-            if tool == "shot_edit":
-                edit_shot(c, a)
-            elif tool == "beat_sync_attach":
-                attach(c, a)
+                result = {**export(tool, c, a, roots, data_dir), "revision": c["revision"]}
             else:
-                c["brand_kit"] = kit
-            # Reject unsafe linked paths before committing edits.
-            preflight(c, roots, data_dir)
-            c["revision"] += 1
-            result = check_size(response(c))
-            db.execute("UPDATE compositions SET body=? WHERE id=?", (encoded(c).decode(), cid))
-    if tool in EDIT:
+                if tool == "shot_edit":
+                    edit_shot(c, a)
+                elif tool == "beat_sync_attach":
+                    attach(c, a)
+                else:
+                    c["brand_kit"] = kit
+                # Reject unsafe linked paths before committing edits.
+                preflight(c, roots, data_dir)
+                c["revision"] += 1
+                result = check_size(response(c))
+                db.execute("UPDATE compositions SET body=? WHERE id=?", (encoded(c).decode(), cid))
+    if tool in MUTATING_TOOLS:
         _bump_host_state(host_db, path, tool)
     return result
 

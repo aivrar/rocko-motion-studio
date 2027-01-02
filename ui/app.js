@@ -28,79 +28,58 @@ const DEFAULT_ENGINES = [
   { id: 'playwright', name: 'Playwright', available: false, detail: 'Read-only probe pending' },
 ];
 
-const DEFAULT_EXTERNAL_ENGINES = [
+const DEFAULT_NATIVE_ENGINES = [
   {
-    id: 'raea',
-    display_name: 'Raea',
-    repo: 'shinyobjectz/raea',
-    upstream_url: '',
-    license: 'FSL-1.1-ALv2',
-    license_terms: 'Functional Source License 1.1 (ALv2 Future License). Review upstream LICENSE before installing.',
-    attribution: 'shinyobjectz/raea (FSL-1.1-ALv2)',
-    shared: true,
-    shared_apps: ['rocko-motion-studio', 'rocko-game-studio'],
-    installed: false,
-    ready: false,
-    managed: false,
-    source: 'none',
-    installed_path: null,
-    install_root: '',
-    version: null,
-  },
-  {
-    id: 'ashen_core',
-    display_name: 'Ashen Engine',
-    repo: 'nkieswetter/ashen-engine',
-    upstream_url: '',
-    license: 'Apache-2.0',
-    sample_art_license: 'CC-BY-4.0',
-    license_terms: 'Apache License 2.0 (Copyright 2026 Nick) for engine code; CC-BY-4.0 for sample art. Preserves upstream NOTICE and LICENSE files.',
-    attribution: 'Copyright 2026 Nick (nkieswetter/ashen-engine, Apache-2.0; sample art CC-BY-4.0)',
-    shared: true,
-    shared_apps: ['rocko-motion-studio', 'rocko-3d-studio'],
-    installed: false,
-    ready: false,
-    managed: false,
-    source: 'none',
-    installed_path: null,
-    install_root: '',
-    version: null,
-  },
-  {
-    id: 'bloodshot',
-    display_name: 'Bloodshot',
-    repo: 'anomalyco/bloodshot',
-    upstream_url: '',
+    id: 'rocko_motion',
+    display_name: 'Rocko Motion',
     license: 'MIT',
-    license_terms: 'MIT License. Review upstream LICENSE in anomalyco/bloodshot before installing.',
-    attribution: 'anomalyco/bloodshot (MIT)',
-    shared: false,
-    shared_apps: ['rocko-motion-studio'],
-    installed: false,
-    ready: false,
-    managed: false,
-    source: 'none',
-    installed_path: null,
-    install_root: '',
-    version: null,
+    task: 'Motion graphics & kinetic typography',
+    description: 'Native MIT motion graphics & kinetic typography renderer (PNG frames + FFmpeg MP4/WebM/GIF).',
+    native: true,
+    installed: true,
+    ready: true,
+    source: 'builtin',
+    version: '0.4.0',
+    ffmpeg_available: false,
   },
   {
-    id: 'openmontage',
-    display_name: 'OpenMontage',
-    repo: 'OpenMontageInc/OpenMontage',
-    upstream_url: '',
-    license: 'AGPL-3.0',
-    license_terms: 'GNU Affero General Public License v3.0 (AGPL-3.0). Strong copyleft license; installed on user consent into an isolated local runtime directory.',
-    attribution: 'OpenMontageInc/OpenMontage (AGPL-3.0)',
-    shared: false,
-    shared_apps: ['rocko-motion-studio'],
-    installed: false,
-    ready: false,
-    managed: false,
-    source: 'none',
-    installed_path: null,
-    install_root: '',
-    version: null,
+    id: 'rocko_3d',
+    display_name: 'Rocko 3D',
+    license: 'MIT',
+    task: 'Offscreen 3D shaded & turntable',
+    description: 'Native MIT offscreen 3D shaded & turntable renderer (ModernGL or deterministic Z-buffer).',
+    native: true,
+    installed: true,
+    ready: true,
+    source: 'builtin',
+    version: '0.4.0',
+    ffmpeg_available: false,
+  },
+  {
+    id: 'rocko_montage',
+    display_name: 'Rocko Montage',
+    license: 'MIT',
+    task: 'FFmpeg timeline NLE compositor',
+    description: 'Native MIT FFmpeg timeline NLE compositor (crossfades, overlays, color grade).',
+    native: true,
+    installed: true,
+    ready: true,
+    source: 'builtin',
+    version: '0.4.0',
+    ffmpeg_available: false,
+  },
+  {
+    id: 'rocko_capture',
+    display_name: 'Rocko Capture',
+    license: 'MIT',
+    task: 'Storyboard & keyframe capture',
+    description: 'Native MIT storyboard contact-sheet, keyframe PNG sequence & preview capture renderer.',
+    native: true,
+    installed: true,
+    ready: true,
+    source: 'builtin',
+    version: '0.4.0',
+    ffmpeg_available: false,
   },
 ];
 
@@ -112,8 +91,7 @@ const state = {
   selectedShotId: null,
   timelineZoomPxPerSec: 72,
   engines: DEFAULT_ENGINES.map((e) => ({ ...e })),
-  externalEngines: DEFAULT_EXTERNAL_ENGINES.map((e) => ({ ...e, shared_apps: [...e.shared_apps] })),
-  busyBackend: null,
+  nativeEngines: DEFAULT_NATIVE_ENGINES.map((e) => ({ ...e })),
   isRendering: false,
   lastPacingAudit: null,
   tapTimestamps: [],
@@ -122,6 +100,10 @@ const state = {
   lastActiveShotId: null,
   isScrubbing: false,
   liveShotSyncTimer: null,
+  syncInFlight: false,
+  shotFormDirty: false,
+  pendingLiveSync: false,
+  pendingLiveSyncMsg: null,
 };
 
 let bridge = null;
@@ -461,47 +443,34 @@ function normalizeEngines(raw) {
     };
   });
 
-  const extSource =
+  const nativeSource =
+    (raw.native_renderers && typeof raw.native_renderers === 'object' ? raw.native_renderers : null) ||
     (raw.backends && typeof raw.backends === 'object' ? raw.backends : null) ||
     (raw.external_renderers && typeof raw.external_renderers === 'object' ? raw.external_renderers : null);
 
-  if (extSource && !Array.isArray(extSource)) {
-    state.externalEngines = DEFAULT_EXTERNAL_ENGINES.map((def) => {
-      const info = extSource[def.id];
+  if (nativeSource && !Array.isArray(nativeSource)) {
+    state.nativeEngines = DEFAULT_NATIVE_ENGINES.map((def) => {
+      const info = nativeSource[def.id];
       if (!info || typeof info !== 'object') {
-        const rb = lookup.get(def.id);
-        return {
-          ...def,
-          shared_apps: [...def.shared_apps],
-          installed: Boolean(rb && rb.available),
-          ready: Boolean(rb && rb.available),
-          source: rb && rb.available ? 'path' : 'none',
-        };
+        return { ...def };
       }
       return {
         ...def,
         display_name: String(info.display_name || def.display_name),
-        repo: String(info.repo || def.repo),
-        upstream_url: String(info.upstream_url || def.upstream_url || ''),
         license: String(info.license || def.license),
-        sample_art_license: info.sample_art_license ? String(info.sample_art_license) : def.sample_art_license,
-        license_terms: String(info.license_terms || def.license_terms),
-        attribution: String(info.attribution || def.attribution),
-        shared: Boolean(info.shared ?? def.shared),
-        shared_apps: Array.isArray(info.shared_apps) ? info.shared_apps.map(String) : [...def.shared_apps],
-        installed: Boolean(info.installed ?? info.ready),
-        ready: Boolean(info.ready ?? info.installed),
-        managed: Boolean(info.managed),
-        source: String(info.source || (info.ready ? 'path' : 'none')),
-        installed_path: info.installed_path ? String(info.installed_path) : null,
-        install_root: String(info.install_root || ''),
-        version: info.version ? String(info.version) : null,
+        description: String(info.description || def.description),
+        native: Boolean(info.native ?? true),
+        installed: true,
+        ready: Boolean(info.ready ?? true),
+        source: String(info.source || 'builtin'),
+        version: info.version ? String(info.version) : def.version,
+        ffmpeg_available: Boolean(info.ffmpeg_available ?? lookup.get('ffmpeg')?.available),
       };
     });
   }
 
   renderEngineCards();
-  renderExternalEngineCards();
+  renderNativeEngineCards();
 }
 
 function getSelectedShot() {
@@ -549,6 +518,7 @@ async function callTool(toolName, toolPayload = {}, options = {}) {
 function applyCompositionToWorkspace(comp, keepPlayhead = false) {
   const prevTime = player ? player.currentTime : 0;
   state.composition = comp;
+  state.shotFormDirty = false;
   ensureSelectedShot();
 
   const existingIdx = state.compositions.findIndex((c) => c.composition_id === comp.composition_id);
@@ -652,6 +622,26 @@ function renderRecipePicker() {
   setChildren(grid, cards);
 }
 
+function selectShot(shotId, seekTime = null, pausePlayer = false) {
+  const switched = shotId !== state.selectedShotId;
+  state.selectedShotId = shotId;
+  if (switched) {
+    state.shotFormDirty = false;
+  }
+  if (player) {
+    if (pausePlayer) player.pause();
+    if (typeof seekTime === 'number' && Number.isFinite(seekTime)) {
+      player.setTime(seekTime);
+    }
+  }
+  renderShotSequence();
+  renderShotInspector();
+  renderTimeline();
+  if (switched) {
+    flushPendingLiveSync();
+  }
+}
+
 function renderShotSequence() {
   const list = el('shot-list');
   const countBadge = el('shot-count-badge');
@@ -697,13 +687,7 @@ function renderShotSequence() {
 
     setChildren(card, [top, bottom]);
     card.addEventListener('click', () => {
-      state.selectedShotId = shot.shot_id;
-      if (player) {
-        player.setTime(shot.start + 0.05);
-      }
-      renderShotSequence();
-      renderShotInspector();
-      renderTimeline();
+      selectShot(shot.shot_id, shot.start + 0.05, false);
     });
     return card;
   });
@@ -905,95 +889,63 @@ function renderEngineCards() {
   setChildren(container, cards);
 }
 
-function formatEngineSourceBadge(eng) {
-  if (!eng.ready) return 'Not Installed';
-  if (eng.source === 'shared') return 'Ready · Shared';
-  if (eng.source === 'local') return 'Ready · Local';
-  if (eng.source === 'path') return 'Ready · PATH';
-  return 'Ready';
-}
-
-function renderExternalEngineCards() {
-  const container = el('external-engine-cards');
+function renderNativeEngineCards() {
+  const container = el('native-engine-cards');
   if (!container) return;
-  const cards = state.externalEngines.map((eng) => {
-    const isBusy = state.busyBackend === eng.id;
+  const selectedBackend = el('render-exec-backend')?.value || 'rocko_motion';
+  const cards = state.nativeEngines.map((eng) => {
+    const isSelected = selectedBackend === eng.id;
     const card = makeEl('div', {
-      className: `ext-engine-card ${eng.ready ? 'ready' : ''}`.trim(),
+      className: `ext-engine-card ready ${isSelected ? 'active' : ''}`.trim(),
       dataset: { backend: eng.id },
     });
 
     const head = makeEl('div', { className: 'ext-engine-head' });
     const title = makeEl('span', { className: 'ext-engine-title', text: eng.display_name });
     const badge = makeEl('span', {
-      className: `ext-status-badge ${eng.ready ? 'ready' : 'missing'}`,
-      text: isBusy ? 'Working...' : formatEngineSourceBadge(eng),
+      className: 'ext-status-badge ready',
+      text: 'Built-In · Ready',
     });
     setChildren(head, [title, badge]);
 
     const meta = makeEl('div', { className: 'ext-engine-meta' });
-    const licLabel = eng.sample_art_license ? `${eng.license} + ${eng.sample_art_license}` : eng.license;
-    const licPill = makeEl('span', { className: 'ext-license-pill', text: licLabel });
-    const repoText = makeEl('span', { className: 'mono', text: eng.repo });
-    const sharedNodes = [];
-    if (eng.shared) {
-      const siblings = eng.shared_apps.filter((a) => a !== APP_ID);
-      sharedNodes.push(
-        makeEl('span', {
-          className: 'ext-shared-pill',
-          text: siblings.length > 0 ? `Shared: ${siblings.join(', ')}` : 'Shared runtime',
-        })
-      );
-    }
-    setChildren(meta, [licPill, repoText, ...sharedNodes]);
+    const licPill = makeEl('span', { className: 'ext-license-pill', text: eng.license });
+    const idText = makeEl('span', { className: 'mono', text: eng.id });
+    const ffPill = makeEl('span', {
+      className: 'ext-shared-pill',
+      text: eng.ffmpeg_available ? 'FFmpeg MP4 Ready' : 'PNG / Storyboard Ready',
+    });
+    setChildren(meta, [licPill, idText, ffPill]);
 
-    const detailLines = [];
-    if (eng.ready) {
-      const verPart = eng.version ? `v: ${eng.version}` : `source: ${eng.source}`;
-      const pathPart = eng.installed_path ? ` · ${eng.installed_path}` : '';
-      detailLines.push(`${verPart}${pathPart}`);
-    } else if (eng.install_root) {
-      detailLines.push(`Target: ${eng.install_root}`);
-    } else {
-      detailLines.push('Opt-in download · Explicit license consent required');
-    }
-    const detail = makeEl('div', { className: 'ext-engine-detail mono', text: detailLines.join(' ') });
+    const detail = makeEl('div', { className: 'ext-engine-detail', text: eng.description });
 
     const actions = makeEl('div', { className: 'ext-engine-actions' });
-    const installBtn = makeEl('button', {
+    const selectBtn = makeEl('button', {
       type: 'button',
-      className: eng.ready ? 'btn btn-ghost btn-sm' : 'btn btn-primary btn-sm',
-      text: eng.ready ? 'Reinstall' : 'Install',
-      title: `Review ${eng.license} license and install ${eng.display_name}`,
+      className: isSelected ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm',
+      text: isSelected ? 'Selected' : 'Use Engine',
+      title: `Select ${eng.display_name} for live rendering`,
     });
-    installBtn.disabled = isBusy || state.readOnly;
-    installBtn.addEventListener('click', () => openInstallLicenseModal(eng));
-
-    const removeBtn = makeEl('button', {
-      type: 'button',
-      className: 'btn btn-danger btn-sm',
-      text: 'Remove',
-      title: eng.managed
-        ? `Remove managed ${eng.display_name} installation`
-        : (eng.source === 'path'
-          ? 'PATH installations are protected and cannot be removed here'
-          : 'No managed installation to remove'),
+    selectBtn.addEventListener('click', () => {
+      const sel = el('render-exec-backend');
+      if (sel) {
+        sel.value = eng.id;
+        updateMotionExtraVisibility();
+        renderNativeEngineCards();
+      }
     });
-    removeBtn.disabled = isBusy || state.readOnly || !eng.managed;
-    removeBtn.addEventListener('click', () => openRemoveEngineModal(eng));
-
-    setChildren(actions, [installBtn, removeBtn]);
+    setChildren(actions, [selectBtn]);
     setChildren(card, [head, meta, detail, actions]);
     return card;
   });
   setChildren(container, cards);
 }
 
-function updateRaeaExtraVisibility() {
+function updateMotionExtraVisibility() {
   const sel = el('render-exec-backend');
-  const box = el('raea-extra-controls');
+  const box = el('motion-extra-controls');
   if (!sel || !box) return;
-  box.classList.toggle('hidden', sel.value !== 'raea');
+  box.classList.toggle('hidden', sel.value !== 'rocko_motion');
 }
 
 function setRenderExecResult(ok, lines) {
@@ -1007,181 +959,16 @@ function setRenderExecResult(ok, lines) {
   box.classList.remove('hidden');
 }
 
-function openInstallLicenseModal(eng) {
-  const form = makeEl('form', { className: 'inspector-form' });
-  const licLabel = eng.sample_art_license ? `${eng.license} + ${eng.sample_art_license}` : eng.license;
-  const repoDisplay = eng.upstream_url || `github.com/${eng.repo}`;
-
-  const metaBox = makeEl('div', { className: 'license-modal-meta' });
-  setChildren(metaBox, [
-    makeEl('div', { text: `Engine: ${eng.display_name} (${eng.id})` }),
-    makeEl('div', { className: 'mono', text: `Upstream: ${repoDisplay}` }),
-    makeEl('div', { text: `License: ${licLabel}` }),
-    makeEl('div', { text: `Attribution: ${eng.attribution}` }),
-  ]);
-
-  const terms = makeEl('p', { className: 'license-modal-terms', text: eng.license_terms });
-  const extraNodes = [];
-  if (eng.shared) {
-    const siblings = eng.shared_apps.filter((a) => a !== APP_ID);
-    extraNodes.push(
-      makeEl('div', {
-        className: 'license-modal-warning',
-        text: `Shared runtime storage: installs once into _shared_runtimes/${eng.id} and is shared with ${siblings.join(', ') || 'sibling Rocko apps'}.`,
-      })
-    );
-  }
-
-  const consentLabel = makeEl('label', { className: 'checkbox-row' });
-  const consentBox = makeEl('input', { type: 'checkbox', attrs: { id: 'modal-accept-license-cb' } });
-  const consentText = makeEl('span', {
-    text: `I have reviewed and explicitly accept the ${licLabel} license terms for ${eng.display_name}.`,
-  });
-  setChildren(consentLabel, [consentBox, consentText]);
-
-  const actions = makeEl('div', { className: 'form-actions' });
-  const confirmBtn = makeEl('button', {
-    type: 'submit',
-    className: 'btn btn-primary',
-    text: 'Accept License & Install',
-  });
-  confirmBtn.disabled = true;
-  consentBox.addEventListener('change', () => {
-    confirmBtn.disabled = !consentBox.checked;
-  });
-
-  const cancelBtn = makeEl('button', { type: 'button', className: 'btn btn-ghost', text: 'Cancel' });
-  cancelBtn.addEventListener('click', closeModal);
-  setChildren(actions, [confirmBtn, cancelBtn]);
-
-  setChildren(form, [metaBox, terms, ...extraNodes, consentLabel, actions]);
-
-  form.addEventListener('submit', async (evt) => {
-    evt.preventDefault();
-    if (!consentBox.checked) return;
-    closeModal();
-    await handleInstallBackend(eng, Boolean(eng.ready));
-  });
-
-  openModal(`License Acceptance — ${eng.display_name}`, [form]);
-}
-
-async function handleInstallBackend(eng, forceReinstall = false) {
-  state.busyBackend = eng.id;
-  renderExternalEngineCards();
-  setStatusMessage(`Installing ${eng.display_name} (${eng.license})...`);
-  try {
-    const payload = {
-      backend: eng.id,
-      accept_license: true,
-    };
-    if (forceReinstall) {
-      payload.force = true;
-    }
-    const res = await callTool('backend_install', payload, { timeoutMs: 300000 });
-    if (!res.offline && res.data) {
-      setPipelineOutput(res.data);
-      const reuseMsg = res.data.reused ? ' (reused existing verified runtime)' : '';
-      showToast(`Installed ${eng.display_name}${reuseMsg}.`, 'success');
-      setStatusMessage(`${eng.display_name} ready at ${res.data.installed_path || res.data.install_root}.`);
-      await handleRuntimeProbe();
-    } else {
-      setPipelineOutput({
-        mode: 'offline_preview',
-        tool: 'backend_install',
-        backend: eng.id,
-        accept_license: true,
-        note: 'Connect host bridge to execute real downloads and verification.',
-      });
-      showToast('Host bridge required for real engine installation.', 'info');
-    }
-  } catch (err) {
-    setPipelineOutput({
-      ok: false,
-      tool: 'backend_install',
-      backend: eng.id,
-      code: err && err.code ? err.code : 'install_error',
-      error: err && err.message ? err.message : String(err),
-      details: err && err.details ? err.details : null,
-    });
-  } finally {
-    state.busyBackend = null;
-    renderExternalEngineCards();
-  }
-}
-
-function openRemoveEngineModal(eng) {
-  const box = makeEl('div', { className: 'inspector-form' });
-  const msg = makeEl('p', {
-    className: 'license-modal-terms',
-    text: `Remove verified managed installation of ${eng.display_name} (${eng.install_root || eng.id})? PATH installations are never removed.`,
-  });
-  const nodes = [msg];
-  if (eng.shared) {
-    const siblings = eng.shared_apps.filter((a) => a !== APP_ID);
-    nodes.push(
-      makeEl('div', {
-        className: 'license-modal-warning',
-        text: `Shared runtime impact: removing ${eng.display_name} also removes it for ${siblings.join(', ')}.`,
-      })
-    );
-  }
-  const actions = makeEl('div', { className: 'form-actions' });
-  const confirmBtn = makeEl('button', { type: 'button', className: 'btn btn-danger', text: 'Confirm Remove' });
-  const cancelBtn = makeEl('button', { type: 'button', className: 'btn btn-ghost', text: 'Cancel' });
-  cancelBtn.addEventListener('click', closeModal);
-  confirmBtn.addEventListener('click', async () => {
-    closeModal();
-    await handleRemoveBackend(eng);
-  });
-  setChildren(actions, [confirmBtn, cancelBtn]);
-  nodes.push(actions);
-  setChildren(box, nodes);
-  openModal(`Remove ${eng.display_name}`, [box]);
-}
-
-async function handleRemoveBackend(eng) {
-  state.busyBackend = eng.id;
-  renderExternalEngineCards();
-  setStatusMessage(`Removing managed ${eng.display_name} runtime...`);
-  try {
-    const res = await callTool('backend_remove', { backend: eng.id });
-    if (!res.offline && res.data) {
-      setPipelineOutput(res.data);
-      const warn = res.data.shared_impact_warning ? ` ${res.data.shared_impact_warning}` : '';
-      showToast(`Removed ${eng.display_name}.${warn}`, 'success');
-      setStatusMessage(`Removed managed ${eng.display_name} runtime.`);
-      await handleRuntimeProbe();
-    } else {
-      setPipelineOutput({
-        mode: 'offline_preview',
-        tool: 'backend_remove',
-        backend: eng.id,
-        note: 'Connect host bridge to remove managed runtimes.',
-      });
-    }
-  } catch (err) {
-    setPipelineOutput({
-      ok: false,
-      tool: 'backend_remove',
-      backend: eng.id,
-      code: err && err.code ? err.code : 'remove_error',
-      error: err && err.message ? err.message : String(err),
-    });
-  } finally {
-    state.busyBackend = null;
-    renderExternalEngineCards();
-  }
-}
-
 async function handleRenderExecute() {
   const backendSel = el('render-exec-backend');
+  const qualitySel = el('render-exec-quality');
   const outInput = el('render-exec-output');
   const checkInput = el('render-exec-run-check');
   const tsxInput = el('render-exec-tsx');
   const renderBtn = el('btn-render-execute');
 
-  const backend = (backendSel && backendSel.value) || 'raea';
+  const backend = (backendSel && backendSel.value) || 'rocko_motion';
+  const quality = (qualitySel && qualitySel.value) || 'high';
   const outputName = ((outInput && outInput.value) || 'out.mp4').trim() || 'out.mp4';
   if (/[/\\:]|\.\./.test(outputName)) {
     showToast('Output filename must be a simple filename without path separators or "..".', 'error');
@@ -1191,9 +978,10 @@ async function handleRenderExecute() {
   const payload = {
     composition_id: state.composition.composition_id,
     backend,
+    quality,
     output_name: outputName,
   };
-  if (backend === 'raea') {
+  if (backend === 'rocko_motion') {
     if (checkInput && checkInput.checked) {
       payload.run_check = true;
     }
@@ -1208,7 +996,7 @@ async function handleRenderExecute() {
     renderBtn.disabled = true;
     renderBtn.textContent = `Rendering via ${backend}...`;
   }
-  setStatusMessage(`Executing live render with ${backend}...`);
+  setStatusMessage(`Executing native MIT render with ${backend} (${quality})...`);
 
   try {
     const res = await callTool('render_execute', payload, { timeoutMs: 300000 });
@@ -1216,7 +1004,7 @@ async function handleRenderExecute() {
       const d = res.data;
       setPipelineOutput(d);
       const summary = [
-        `Rendered (${d.output_format || 'mp4'}) via ${d.backend}`,
+        `Rendered (${d.output_format || 'mp4'}) via ${d.backend} [${d.renderer_used || 'native'}]`,
         `Output: ${d.output_path || d.frames_dir || 'n/a'}`,
         `Size: ${d.size_bytes ?? 0} bytes · Duration: ${d.duration_seconds ?? '?'}s${d.duration_measured ? ' (measured)' : ' (est)'}`,
       ];
@@ -1320,13 +1108,7 @@ function renderTimeline() {
     setChildren(clip, [titleEl, durEl]);
 
     clip.addEventListener('click', () => {
-      state.selectedShotId = shot.shot_id;
-      if (player) {
-        player.setTime(shot.start + 0.05);
-      }
-      renderShotSequence();
-      renderShotInspector();
-      renderTimeline();
+      selectShot(shot.shot_id, shot.start + 0.05, false);
     });
     return clip;
   });
@@ -1345,14 +1127,7 @@ function renderTimeline() {
       diamond.style.left = `${Math.round(t * pxPerSec)}px`;
       diamond.addEventListener('click', (evt) => {
         evt.stopPropagation();
-        state.selectedShotId = shot.shot_id;
-        if (player) {
-          player.pause();
-          player.setTime(t);
-        }
-        renderShotSequence();
-        renderShotInspector();
-        renderTimeline();
+        selectShot(shot.shot_id, t, true);
       });
       cueNodes.push(diamond);
     }
@@ -1383,8 +1158,8 @@ function renderAll() {
   renderBeatInspector();
   renderTimeline();
   renderEngineCards();
-  renderExternalEngineCards();
-  updateRaeaExtraVisibility();
+  renderNativeEngineCards();
+  updateMotionExtraVisibility();
 }
 
 function onPlayerFrame(info) {
@@ -1448,6 +1223,7 @@ function previewLiveShotEdit() {
   const idx = state.composition.shots.findIndex((s) => s.shot_id === shot.shot_id);
   if (idx >= 0) {
     state.composition.shots[idx] = updated;
+    state.shotFormDirty = true;
     if (player) player.setComposition(state.composition);
     renderTimeline();
   }
@@ -1471,6 +1247,7 @@ async function handleSaveShot(evt) {
       shot_id: updated.shot_id,
       shot: updated,
     });
+    state.shotFormDirty = false;
     if (!res.offline && res.data) {
       if (res.data.composition) {
         applyCompositionToWorkspace(normalizeComposition(res.data), true);
@@ -1485,6 +1262,7 @@ async function handleSaveShot(evt) {
     }
     if (player) player.setComposition(state.composition);
     renderAll();
+    flushPendingLiveSync();
   } catch (_err) {
     // Error handled in callTool
   }
@@ -2026,7 +1804,7 @@ async function handleRuntimeProbe() {
         mode: 'offline_preview',
         tool: 'runtime_status',
         app_id: APP_ID,
-        version: '0.3.7',
+        version: '0.4.0',
         note: 'Host bridge not connected; read-only engine probes run via host.',
       });
     }
@@ -2418,14 +2196,7 @@ function renderPacingAudit(report) {
 
           setChildren(row, rowChildren);
           row.addEventListener('click', () => {
-            state.selectedShotId = s.shot_id;
-            if (player) {
-              player.pause();
-              player.setTime(Number(s.start_seconds) || 0);
-            }
-            renderShotSequence();
-            renderShotInspector();
-            renderTimeline();
+            selectShot(s.shot_id, Number(s.start_seconds) || 0, true);
           });
           return row;
         })
@@ -2783,6 +2554,7 @@ function openBragFromRepoModal() {
 
 async function loadCompositionById(compositionId) {
   if (!compositionId) return;
+  state.shotFormDirty = false;
   try {
     const res = await callTool('composition_get', { composition_id: compositionId });
     if (!res.offline && res.data) {
@@ -2796,6 +2568,7 @@ async function loadCompositionById(compositionId) {
 }
 
 async function syncFromHost() {
+  state.shotFormDirty = false;
   if (!state.connected) {
     renderAll();
     setStatusMessage('Offline preview mode active (host bridge not attached).');
@@ -2897,7 +2670,7 @@ function bindTimelineScrubbing() {
     scrubFromEvent(evt);
   });
 
-  ruler.addEventListener('pointerup', (evt) => {
+  const finishScrub = (evt) => {
     if (!state.isScrubbing) return;
     state.isScrubbing = false;
     if (typeof ruler.releasePointerCapture === 'function') {
@@ -2907,7 +2680,11 @@ function bindTimelineScrubbing() {
         // Ignore if already released
       }
     }
-  });
+    flushPendingLiveSync();
+  };
+
+  ruler.addEventListener('pointerup', finishScrub);
+  ruler.addEventListener('pointercancel', finishScrub);
 
   ruler.addEventListener('keydown', (evt) => {
     if (!player) return;
@@ -3027,6 +2804,9 @@ function bindEvents() {
   el('btn-duplicate-shot').addEventListener('click', handleDuplicateShot);
   el('btn-delete-shot').addEventListener('click', handleDeleteShot);
   el('btn-add-keyframe').addEventListener('click', handleAddKeyframeAtPlayhead);
+  document.addEventListener('focusout', () => {
+    setTimeout(flushPendingLiveSync, 0);
+  });
 
   // Brand kit live preview & save
   el('brand-form').addEventListener('submit', handleSaveBrandKit);
@@ -3054,7 +2834,10 @@ function bindEvents() {
 
   // Export, Render Engines, Render Plan, VME Handoff, Preflight, Runtime Probe
   el('btn-engines-refresh').addEventListener('click', handleRuntimeProbe);
-  el('render-exec-backend').addEventListener('change', updateRaeaExtraVisibility);
+  el('render-exec-backend').addEventListener('change', () => {
+    updateMotionExtraVisibility();
+    renderNativeEngineCards();
+  });
   el('btn-render-execute').addEventListener('click', handleRenderExecute);
   el('btn-export-html').addEventListener('click', handleExportHtmlMotion);
   el('btn-download-html').addEventListener('click', handleDownloadLocalHtml);
@@ -3116,6 +2899,103 @@ function bindEvents() {
   });
 }
 
+function isUserEditingForm() {
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  if (!active || !active.tagName) return false;
+  const tag = active.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select';
+}
+
+function flushPendingLiveSync() {
+  if (
+    !state.pendingLiveSync ||
+    state.syncInFlight ||
+    state.isScrubbing ||
+    isUserEditingForm() ||
+    state.shotFormDirty
+  ) {
+    return;
+  }
+  const queuedMsg = state.pendingLiveSyncMsg;
+  state.pendingLiveSync = false;
+  state.pendingLiveSyncMsg = null;
+  handleLiveStateSync(queuedMsg);
+}
+
+async function handleLiveStateSync(msg) {
+  if (state.isScrubbing || state.syncInFlight || isUserEditingForm() || state.shotFormDirty) {
+    state.pendingLiveSync = true;
+    if (msg !== undefined) {
+      state.pendingLiveSyncMsg = msg;
+    }
+    return;
+  }
+  state.pendingLiveSync = false;
+  state.pendingLiveSyncMsg = null;
+  const payload = msg && typeof msg.payload === 'object' ? msg.payload : msg;
+  if (payload && payload.composition) {
+    applyCompositionToWorkspace(normalizeComposition(payload), true);
+    return;
+  }
+  if (!state.connected) return;
+  state.syncInFlight = true;
+  try {
+    const listRes = await callTool('composition_list', {});
+    if (!listRes.offline && listRes.data) {
+      const items = listRes.data.compositions || listRes.data.items || [];
+      if (Array.isArray(items) && items.length > 0) {
+        state.compositions = items.map((c) => ({
+          composition_id: String(c.composition_id || c.id),
+          name: String(c.name || c.title || c.composition_id || c.id),
+          aspect_ratio: c.aspect_ratio || '16:9',
+          fps: Number(c.fps) || 60,
+          revision: Number(c.revision) || 1,
+        }));
+      }
+    }
+    if (state.isScrubbing || isUserEditingForm() || state.shotFormDirty) {
+      state.pendingLiveSync = true;
+      renderHeader();
+      return;
+    }
+    if (state.composition.composition_id) {
+      const activeExists = state.compositions.some(
+        (c) => c.composition_id === state.composition.composition_id
+      );
+      const targetId = activeExists
+        ? state.composition.composition_id
+        : (state.compositions[0] ? state.compositions[0].composition_id : null);
+      if (targetId) {
+        const res = await callTool('composition_get', { composition_id: targetId });
+        if (state.isScrubbing || isUserEditingForm() || state.shotFormDirty) {
+          state.pendingLiveSync = true;
+          renderHeader();
+          return;
+        }
+        if (!res.offline && res.data) {
+          applyCompositionToWorkspace(normalizeComposition(res.data), true);
+          hideConflictBanner();
+        }
+      }
+    } else {
+      renderHeader();
+    }
+  } catch (_err) {
+    // Non-fatal background live sync
+  } finally {
+    state.syncInFlight = false;
+    if (
+      state.pendingLiveSync &&
+      !state.isScrubbing &&
+      !isUserEditingForm() &&
+      !state.shotFormDirty
+    ) {
+      flushPendingLiveSync();
+    }
+  }
+}
+
 function initStudio() {
   state.selectedShotId = state.composition.shots[0] ? state.composition.shots[0].shot_id : null;
   state.compositions = [
@@ -3150,12 +3030,7 @@ function initStudio() {
       syncFromHost();
     },
     onState: (msg) => {
-      const payload = msg && typeof msg.payload === 'object' ? msg.payload : msg;
-      if (payload && payload.composition) {
-        applyCompositionToWorkspace(normalizeComposition(payload), true);
-      } else if (state.connected) {
-        loadCompositionById(state.composition.composition_id);
-      }
+      handleLiveStateSync(msg);
     },
     onTheme: () => {
       if (player) player.render();

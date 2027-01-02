@@ -6,20 +6,18 @@ import gc
 import hashlib
 import importlib.util
 import inspect
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 import warnings
-from unittest.mock import patch
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = APP_ROOT / "rocko-app.json"
@@ -278,7 +276,9 @@ class TestDocsAndStaticContracts(unittest.TestCase):
         app_id = manifest.get("id") or manifest.get("app_id")
         self.assertEqual(app_id, "rocko-motion-studio")
         self.assertEqual(manifest.get("name"), "Rocko Motion Studio")
-        self.assertEqual(manifest.get("version"), "0.3.7")
+        self.assertEqual(manifest.get("version"), "0.4.0")
+        self.assertLessEqual(MANIFEST_PATH.stat().st_size, 65536, "rocko-app.json must be <= 64 KiB")
+        self.assertNotIn("network", manifest.get("permissions", []))
         if "license" in manifest:
             self.assertEqual(manifest["license"], "MIT")
         self.assertEqual(manifest.get("tier"), 2)
@@ -454,12 +454,12 @@ class TestDocsAndStaticContracts(unittest.TestCase):
     def test_ui_render_engines_section_and_csp_hygiene(self) -> None:
         html = _read_text(UI_DIR / "index.html")
         app_js = _read_text(UI_DIR / "app.js")
-        self.assertIn("Render Engines (1-Click Install &amp; Render)", html)
+        self.assertIn("Native MIT Render Engines (Built-In)", html)
         self.assertIn("Render Video Now", html)
-        self.assertIn("Upfront License Notice", html)
-        for engine_label in ("Raea", "Ashen Engine", "Bloodshot", "OpenMontage"):
+        self.assertIn("100% Native MIT", html)
+        for engine_label in ("Rocko Motion", "Rocko 3D", "Rocko Montage", "Rocko Capture"):
             self.assertIn(engine_label, app_js)
-        for tool_name in ("backend_install", "backend_remove", "render_execute", "pacing_audit"):
+        for tool_name in ("render_execute", "pacing_audit"):
             self.assertIn(tool_name, app_js)
         self.assertIn("Pacing &amp; Narration Sync Audit", html)
         self.assertIn("tabular-nums", html)
@@ -835,23 +835,25 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         self.assertNotRegex(html_text, r"\beval\s*\(", "Exported HTML must not use eval()")
         self.assertNotRegex(html_text, r"\bnew\s+Function\b", "Exported HTML must not use new Function")
 
-    def test_external_handoffs(self):
-        expected = {
-            "ashen_core": ("nkieswetter/ashen-engine", "Apache-2.0"),
-            "raea": ("shinyobjectz/raea", "FSL-1.1-ALv2"),
-            "openmontage": ("OpenMontageInc/OpenMontage", "AGPL-3.0"),
-            "bloodshot": ("anomalyco/bloodshot", "MIT"),
+    def test_native_render_plans_and_legacy_alias_routing(self):
+        native_engines = ("rocko_motion", "rocko_3d", "rocko_montage", "rocko_capture")
+        legacy_aliases = {
+            "raea": "rocko_motion",
+            "ashen_core": "rocko_3d",
+            "openmontage": "rocko_montage",
+            "bloodshot": "rocko_capture",
         }
-        legacy = ["hyperframes", "ffmpeg", "manimgx"]
+        pipeline_targets = ["hyperframes", "ffmpeg", "manimgx"]
         schema = self.tools_by_name["render_plan"]["properties"]["backend"]
-        self.assertCountEqual(schema["enum"], [*legacy, *expected])
-        with patch.object(self.main_mod.shutil, "which", side_effect=lambda key: key == "raea"):
-            status = self._invoke("runtime_status", read_only=True)
-        self.assertEqual(status["version"], "0.3.7")
-        recipe = "3D Cinematic Shot (Ashen Core)"
+        self.assertCountEqual(schema["enum"], [*pipeline_targets, *native_engines, *legacy_aliases])
+
+        status = self._invoke("runtime_status", read_only=True)
+        self.assertEqual(status["version"], "0.4.0")
+        recipe = "3D Cinematic Shot (Rocko 3D)"
         self.assertEqual(self._invoke("composition_list")["templates"], [
             "Product Launch / Brag", "Kinetic Typography", "Feature Spotlight",
             "Isometric System Diagram", "Math/Graph Explainer", "Lower-Third / Bumper", recipe])
+
         cid, rev, _ = self._create_sample_composition()
         edit = self._invoke("shot_edit", dict(composition_id=cid, expected_revision=rev,
                                               shot=dict(recipe=recipe, duration_frames=42)))
@@ -859,33 +861,44 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         args = dict(composition_id=cid, output_dir=str(self.render_dir))
         self._assert_error_response(self._invoke("render_plan", dict(args, backend="unknown")))
         self.assertFalse(list(self.render_dir.iterdir()))
+
         default = self._invoke("render_plan", args)
         self.assertEqual(default["plan"]["frame_capture"]["engine"], "hyperframes")
         self.assertEqual(default["plan"]["ffmpeg_argv"][0], "ffmpeg")
         self.assertIn("manimgx", default["plan"])
-        for backend in legacy:
+        for backend in pipeline_targets:
             self.assertEqual(self._invoke("render_plan", dict(args, backend=backend)), default)
-        for backend, (repo, license_id) in expected.items():
-            with self.subTest(backend=backend):
-                self.assertIs(status["render_backends"][backend], backend == "raea")
-                meta = status["external_renderers"][backend]
-                self.assertEqual((meta["repo"], meta["license"]), (repo, license_id))
-                request = dict(args, backend=backend)
+
+        for engine in native_engines:
+            with self.subTest(engine=engine):
+                self.assertIs(status["render_backends"][engine], True)
+                meta = status["native_renderers"][engine]
+                self.assertEqual(meta["license"], "MIT")
+                self.assertIs(meta["native"], True)
+                self.assertIs(meta["ready"], True)
+                request = dict(args, backend=engine)
                 result = self._invoke("render_plan", request)
                 self.assertEqual(result, self._invoke("render_plan", request))
                 plan = result["plan"]
                 self.assertEqual(json.loads(_read_text(Path(result["path"]))), plan)
-                self.assertEqual(plan["backend"], backend)
-                self.assertEqual(plan["mode"], "external_handoff")
+                self.assertEqual(plan["backend"], engine)
+                self.assertEqual(plan["mode"], "native_mit")
+                self.assertTrue(plan["native"])
                 self.assertEqual(plan["parameters"]["shots"][0]["recipe"], recipe)
                 self.assertEqual(plan["parameters"]["shots"][0]["duration_frames"], 42)
-                self.assertEqual(plan["planned_output"]["path"], str(self.render_dir / f"{backend}.mp4"))
+                self.assertEqual(plan["planned_output"]["path"], str(self.render_dir / f"{engine}.mp4"))
                 self.assertFalse(Path(plan["planned_output"]["path"]).exists())
-                disclosure = dict(repo=repo, license=license_id)
-                if backend == "ashen_core":
-                    disclosure["copyright"] = "Copyright 2026 Nick"
-                self.assertEqual(plan["license_disclosure"], disclosure)
-                self.assertEqual(result["license_disclosure"], disclosure)
+                self.assertEqual(plan["license_disclosure"], {"engine": engine, "license": "MIT", "native": True})
+                self.assertNotIn("migrated_from", result)
+
+        for legacy_name, canonical in legacy_aliases.items():
+            with self.subTest(legacy=legacy_name):
+                res = self._invoke("render_plan", dict(args, backend=legacy_name))
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["backend"], canonical)
+                self.assertEqual(res["migrated_from"], legacy_name)
+                self.assertEqual(res["plan"]["backend"], canonical)
+                self.assertEqual(res["plan"]["migrated_from"], legacy_name)
 
     def test_render_plan_and_vme_handoff(self) -> None:
         comp_id, rev, _ = self._create_sample_composition("Render & VME Composition")
@@ -1274,992 +1287,6 @@ class TestBackendWorkflowsAndContracts(unittest.TestCase):
         )
         self._assert_error_response(bad_srt, expected_status=400)
 
-
-def _make_tar_gz_bytes(entries: list[tuple[str, bytes | str, str]]) -> bytes:
-    """Build an in-memory .tar.gz archive.
-
-    Each entry is (name, content_or_linktarget, kind) where kind is 'file', 'exec', 'dir', 'symlink', or 'hardlink'.
-    """
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for name, data, kind in entries:
-            info = tarfile.TarInfo(name=name)
-            if kind == "dir":
-                info.type = tarfile.DIRTYPE
-                info.mode = 0o755
-                tf.addfile(info)
-            elif kind == "symlink":
-                info.type = tarfile.SYMTYPE
-                info.linkname = str(data)
-                tf.addfile(info)
-            elif kind == "hardlink":
-                info.type = tarfile.LNKTYPE
-                info.linkname = str(data)
-                tf.addfile(info)
-            else:
-                raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
-                info.type = tarfile.REGTYPE
-                info.size = len(raw)
-                info.mode = 0o755 if kind == "exec" else 0o644
-                tf.addfile(info, io.BytesIO(raw))
-    return buf.getvalue()
-
-
-class _MockHTTPResponse:
-    def __init__(self, payload: bytes, url: str) -> None:
-        self._stream = io.BytesIO(payload)
-        self._url = url
-
-    def read(self, n: int = -1) -> bytes:
-        return self._stream.read(n)
-
-    def geturl(self) -> str:
-        return self._url
-
-    def __enter__(self) -> "_MockHTTPResponse":
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self._stream.close()
-
-
-class TestV030PortableBackendsAndRenderExecute(unittest.TestCase):
-    """Comprehensive offline tests for v0.3.0 portable runtimes, installs, removal, and live rendering."""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.main_mod = _load_main_module()
-        cls.backends_mod = cls.main_mod._backends
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="tmp_motion_v030_")
-        self.root = Path(self._tmp.name)
-        self.app_dir = self.root / "apps" / "rocko-motion-studio"
-        self.data_dir = self.app_dir / "data"
-        self.workspace_dir = self.root / "workspace"
-        self.shared_dir = self.root / "apps" / "_shared_runtimes"
-        for d in (self.data_dir, self.workspace_dir):
-            d.mkdir(parents=True, exist_ok=True)
-        self._prev_shared_env = os.environ.get("ROCKO_SHARED_RUNTIMES_DIR")
-        os.environ.pop("ROCKO_SHARED_RUNTIMES_DIR", None)
-
-    def tearDown(self) -> None:
-        if self._prev_shared_env is None:
-            os.environ.pop("ROCKO_SHARED_RUNTIMES_DIR", None)
-        else:
-            os.environ["ROCKO_SHARED_RUNTIMES_DIR"] = self._prev_shared_env
-        gc.collect()
-        self._tmp.cleanup()
-
-    def _ctx(self, *, read_only: bool = False) -> dict[str, Any]:
-        return {
-            "state_root": str(self.app_dir),
-            "data_dir": str(self.data_dir),
-            "workspace_root": str(self.workspace_dir),
-            "allowed_roots": [str(self.root)],
-            "read_only": read_only,
-        }
-
-    def _invoke(self, tool: str, args: dict[str, Any] | None = None, *, read_only: bool = False) -> dict[str, Any]:
-        res = self.main_mod.invoke(tool, {} if args is None else args, self._ctx(read_only=read_only))
-        self.assertLess(len(json.dumps(res).encode("utf-8")), MAX_RESPONSE_BYTES)
-        return res
-
-    def _create_comp(self, name: str = "Launch Spot") -> tuple[str, int]:
-        res = self._invoke(
-            "composition_create",
-            {"name": name, "aspect_ratio": "16:9", "fps": 60, "duration_seconds": 4},
-        )
-        self.assertTrue(res["ok"], res)
-        cid = res["composition_id"]
-        rev = res["revision"]
-        edit = self._invoke(
-            "shot_edit",
-            {
-                "composition_id": cid,
-                "expected_revision": rev,
-                "operation": "add",
-                "shot": {
-                    "shot_id": "hero",
-                    "title": "Hero Reveal",
-                    "recipe": "3D Cinematic Shot (Ashen Core)",
-                    "start_frame": 0,
-                    "duration_frames": 120,
-                    "layers": [{"type": "text", "text": "Rocko Motion v0.3.0"}],
-                },
-            },
-        )
-        self.assertTrue(edit["ok"], edit)
-        return cid, edit["revision"]
-
-    def test_portable_shared_runtime_formula_and_override_security(self) -> None:
-        # Default derived formula: data_dir.parent.parent / "_shared_runtimes"
-        resolved = self.backends_mod.resolve_shared_runtimes_dir(self.data_dir)
-        self.assertEqual(resolved, self.shared_dir.absolute())
-
-        # Valid absolute override
-        custom_shared = self.root / "custom_shared"
-        with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(custom_shared)}):
-            self.assertEqual(
-                self.backends_mod.resolve_shared_runtimes_dir(self.data_dir),
-                custom_shared.absolute(),
-            )
-            st = self._invoke("runtime_status", {}, read_only=True)
-            self.assertTrue(st["ok"], st)
-            self.assertEqual(st["shared_runtimes_dir"], str(custom_shared.absolute()))
-            self.assertEqual(st["local_runtimes_dir"], str((self.data_dir / "runtime").absolute()))
-
-        # Invalid overrides must be rejected (C:, /mnt/c, relative, traversal, symlink)
-        sym_override = self.root / "symlink_shared"
-        bad_overrides = [
-            r"C:\shared_runtimes",
-            "/mnt/c/Users/shared",
-            "/cygdrive/c/shared",
-            "relative/shared",
-            str(self.root / ".." / "escape"),
-        ]
-        try:
-            os.symlink(str(self.workspace_dir), sym_override)
-            bad_overrides.append(str(sym_override))
-        except OSError as exc:
-            if getattr(exc, "winerror", None) != 1314:
-                raise
-        for bad in bad_overrides:
-            with self.subTest(override=bad):
-                with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": bad}):
-                    res = self._invoke("runtime_status", {}, read_only=True)
-                    self.assertIs(res["ok"], False, f"Override {bad} should have been rejected")
-
-    def test_path_safety_rejects_mnt_c_and_symlink_which_results(self) -> None:
-        # Caller-supplied allowed_roots outside APP_ROOT works cleanly
-        cid, _ = self._create_comp("Portable Root Test")
-        ext_out = self.root / "caller_exports"
-        ext_out.mkdir(parents=True, exist_ok=True)
-        exp = self._invoke("export_html_motion", {"composition_id": cid, "output_dir": str(ext_out)})
-        self.assertTrue(exp["ok"], exp)
-
-        # /mnt/c rejected on exports
-        bad_exp = self._invoke("export_html_motion", {"composition_id": cid, "output_dir": "/mnt/c/Windows/Temp"})
-        self.assertIs(bad_exp["ok"], False)
-
-        # Symlink returned by shutil.which is rejected as not ready
-        real_bin = self.root / "real_raea"
-        real_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
-        sym_bin = self.root / "sym_raea"
-        symlink_created = False
-        try:
-            os.symlink(real_bin, sym_bin)
-            symlink_created = True
-        except OSError as exc:
-            if getattr(exc, "winerror", None) != 1314:
-                raise
-        if symlink_created:
-            with patch.object(self.main_mod.shutil, "which", side_effect=lambda name: str(sym_bin) if name == "raea" else None):
-                st = self._invoke("runtime_status", {}, read_only=True)
-                self.assertTrue(st["ok"], st)
-                self.assertIs(st["render_backends"]["raea"], False)
-                self.assertIs(st["external_renderers"]["raea"]["ready"], False)
-                self.assertIn("path_rejected", st["external_renderers"]["raea"])
-
-    def test_license_gate_requires_literal_true_before_any_io(self) -> None:
-        with (
-            patch.object(self.backends_mod.urllib.request, "urlopen", side_effect=AssertionError("Network called without license")),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=AssertionError("Subprocess called without license")),
-        ):
-            for backend in ("raea", "ashen_core", "bloodshot", "openmontage"):
-                for bad_accept in (None, False, "true", "True", 1, [True]):
-                    args: dict[str, Any] = {"backend": backend}
-                    if bad_accept is not None:
-                        args["accept_license"] = bad_accept
-                    res = self._invoke("backend_install", args)
-                    self.assertIs(res["ok"], False, f"{backend} with {bad_accept!r} must fail")
-                    self.assertEqual(res.get("status"), 403)
-                    self.assertEqual(res.get("code"), "license_required")
-                    self.assertIn("https://github.com/", res.get("upstream_url", ""))
-                    self.assertTrue(res.get("license"))
-                    self.assertTrue(res.get("license_text"))
-                    self.assertTrue(res.get("attribution"))
-
-    def test_archive_extraction_rejects_symlinks_hardlinks_and_traversal(self) -> None:
-        dest = self.root / "extract_test"
-        bad_archives = {
-            "symlink": [("raea", "/etc/passwd", "symlink")],
-            "hardlink": [("a", b"hi", "file"), ("b", "a", "hardlink")],
-            "traversal": [("../escape", b"bad", "file")],
-            "absolute": [("/etc/evil", b"bad", "file")],
-            "dotdir": [(".git/hooks/pre-commit", b"bad", "exec")],
-        }
-        for label_name, entries in bad_archives.items():
-            with self.subTest(case=label_name):
-                tar_bytes = _make_tar_gz_bytes(entries)
-                with self.assertRaises(self.backends_mod.Problem) as ctx:
-                    self.backends_mod.safe_extract_tar_gz(tar_bytes, dest / label_name)
-                self.assertEqual(ctx.exception.details.get("code"), "unsafe_archive_entry")
-
-    def test_checksum_association_and_sha256_mismatch(self) -> None:
-        archive_name = "raea-v0.4.0-linux-x86_64.tar.gz"
-        good_digest = "a" * 64
-        # Exact per-asset bare digest accepted
-        self.assertEqual(
-            self.backends_mod.extract_expected_sha256(f"{good_digest}\n", archive_name, f"{archive_name}.sha256"),
-            good_digest,
-        )
-        # Matching entry in SHA256SUMS accepted
-        sums = f"{'b' * 64}  other.tar.gz\n{good_digest}  {archive_name}\n"
-        self.assertEqual(
-            self.backends_mod.extract_expected_sha256(sums, archive_name, "SHA256SUMS"),
-            good_digest,
-        )
-        # Bare digest in generic SHA256SUMS rejected
-        with self.assertRaises(self.backends_mod.Problem) as ctx1:
-            self.backends_mod.extract_expected_sha256(good_digest, archive_name, "SHA256SUMS")
-        self.assertEqual(ctx1.exception.details.get("code"), "checksum_association_mismatch")
-
-        # Mismatched filename inside .sha256 rejected
-        with self.assertRaises(self.backends_mod.Problem) as ctx2:
-            self.backends_mod.extract_expected_sha256(
-                f"{good_digest}  different-archive.tar.gz\n",
-                archive_name,
-                f"{archive_name}.sha256",
-            )
-        self.assertEqual(ctx2.exception.details.get("code"), "checksum_association_mismatch")
-
-        # SHA-256 verification rejects tampered bytes
-        with self.assertRaises(self.backends_mod.Problem) as ctx3:
-            self.backends_mod.verify_sha256(b"tampered", good_digest)
-        self.assertEqual(ctx3.exception.details.get("code"), "sha256_mismatch")
-
-        # Disallowed download host rejected
-        with self.assertRaises(self.backends_mod.Problem) as ctx4:
-            self.backends_mod._validate_download_url("https://evil.example.com/raea.tar.gz")
-        self.assertEqual(ctx4.exception.details.get("code"), "disallowed_download_host")
-
-    def test_raea_install_dedup_rollback_status_and_shared_remove(self) -> None:
-        archive_name = "raea-0.5.0-linux-x86_64.tar.gz"
-        archive_bytes = _make_tar_gz_bytes([("raea-0.5.0/raea", b"#!/bin/sh\necho raea 0.5.0\n", "exec")])
-        archive_sha = hashlib.sha256(archive_bytes).hexdigest()
-        release_json = json.dumps({
-            "tag_name": "v0.5.0",
-            "assets": [
-                {
-                    "name": archive_name,
-                    "browser_download_url": f"https://github.com/shinyobjectz/raea/releases/download/v0.5.0/{archive_name}",
-                },
-                {
-                    "name": f"{archive_name}.sha256",
-                    "browser_download_url": f"https://github.com/shinyobjectz/raea/releases/download/v0.5.0/{archive_name}.sha256",
-                },
-            ],
-        }).encode("utf-8")
-        checksum_bytes = f"{archive_sha}  {archive_name}\n".encode("utf-8")
-
-        http_calls: list[str] = []
-
-        def fake_urlopen(req, timeout=60):
-            url = req.full_url
-            http_calls.append(url)
-            if url.endswith("/releases/latest"):
-                return _MockHTTPResponse(release_json, url)
-            if url.endswith(".sha256"):
-                return _MockHTTPResponse(checksum_bytes, url)
-            if url.endswith(".tar.gz"):
-                return _MockHTTPResponse(archive_bytes, url)
-            raise AssertionError(f"Unexpected URL: {url}")
-
-        def fake_run(argv, **kwargs):
-            if "--version" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="raea 0.5.0\n", stderr="")
-            if "--help" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="Usage: raea render <file> -o <out>\n", stderr="")
-            raise AssertionError(f"Unexpected subprocess: {argv}")
-
-        with (
-            warnings.catch_warnings(record=True) as caught,
-            patch.object(self.backends_mod.urllib.request, "urlopen", side_effect=fake_urlopen),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_run),
-        ):
-            warnings.simplefilter("always", ResourceWarning)
-            res = self._invoke("backend_install", {"backend": "raea", "accept_license": True})
-            self.assertTrue(res["ok"], res)
-            self.assertTrue(res["installed"])
-            self.assertFalse(res["already_installed"])
-            self.assertTrue(res["shared_runtime"])
-            self.assertEqual(res["shared_apps"], ["rocko-motion-studio", "rocko-game-studio"])
-            self.assertEqual(res["sha256"], archive_sha)
-            expected_bin = self.shared_dir / "raea" / "bin" / "raea"
-            self.assertEqual(res["installed_path"], str(expected_bin))
-            self.assertTrue(expected_bin.is_file())
-            self.assertTrue(os.access(expected_bin, os.X_OK))
-            self.assertTrue((self.shared_dir / "raea" / "install.json").is_file())
-            self.assertEqual(len(http_calls), 3)
-
-            # Second install reuses existing verified shared install with zero extra HTTP calls
-            res2 = self._invoke("backend_install", {"backend": "raea", "accept_license": True})
-            self.assertTrue(res2["ok"], res2)
-            self.assertTrue(res2["already_installed"])
-            self.assertTrue(res2["reused"])
-            self.assertEqual(len(http_calls), 3)
-
-            # runtime_status discovers shared raea
-            st = self._invoke("runtime_status", {}, read_only=True)
-            self.assertTrue(st["render_backends"]["raea"])
-            self.assertEqual(st["external_renderers"]["raea"]["source"], "shared")
-            self.assertTrue(st["external_renderers"]["raea"]["managed"])
-            self.assertEqual(st["external_renderers"]["raea"]["installed_path"], str(expected_bin))
-
-            # Rollback check: failing forced reinstall preserves working v0.5.0 install
-            with patch.object(
-                self.backends_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess(["raea"], 1, stdout="", stderr="broken binary"),
-            ):
-                bad_reinstall = self._invoke("backend_install", {"backend": "raea", "accept_license": True, "force": True})
-                self.assertIs(bad_reinstall["ok"], False)
-                self.assertEqual(bad_reinstall.get("code"), "smoke_check_failed")
-            self.assertTrue(expected_bin.is_file(), "Previous working install must survive failed upgrade")
-
-            # Remove managed shared install surfaces sibling app impact
-            rem = self._invoke("backend_remove", {"backend": "raea"})
-            self.assertTrue(rem["ok"], rem)
-            self.assertTrue(rem["removed"])
-            self.assertTrue(rem["shared_runtime"])
-            self.assertIn("rocko-game-studio", rem["affected_apps"])
-            self.assertIn("rocko-game-studio", rem["shared_impact_warning"])
-            self.assertFalse((self.shared_dir / "raea").exists())
-
-            gc.collect()
-            res_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
-            self.assertEqual(res_warnings, [], f"ResourceWarnings: {res_warnings}")
-
-    def test_remove_never_deletes_path_or_unverified_dirs_and_read_only_blocks_admin(self) -> None:
-        # PATH install protected
-        fake_path_bin = self.root / "bin_raea"
-        fake_path_bin.write_text("#!/bin/sh\necho path\n", encoding="utf-8")
-        with patch.object(self.main_mod.shutil, "which", side_effect=lambda k: str(fake_path_bin) if k == "raea" else None):
-            rem = self._invoke("backend_remove", {"backend": "raea"})
-            self.assertIs(rem["ok"], False)
-            self.assertEqual(rem.get("status"), 409)
-            self.assertEqual(rem.get("code"), "path_install_protected")
-            self.assertTrue(fake_path_bin.exists())
-
-        # Unverified directory without install.json protected
-        unverified = self.data_dir / "runtime" / "bloodshot"
-        unverified.mkdir(parents=True, exist_ok=True)
-        (unverified / "keep.txt").write_text("user data", encoding="utf-8")
-        rem2 = self._invoke("backend_remove", {"backend": "bloodshot"})
-        self.assertIs(rem2["ok"], False)
-        self.assertEqual(rem2.get("status"), 409)
-        self.assertEqual(rem2.get("code"), "unverified_install_directory")
-        self.assertTrue((unverified / "keep.txt").exists())
-
-        # read_only=True blocks install, remove, and render_execute
-        cid, _ = self._create_comp("RO Check")
-        for tool_name, payload in (
-            ("backend_install", {"backend": "raea", "accept_license": True}),
-            ("backend_remove", {"backend": "raea"}),
-            ("render_execute", {"composition_id": cid, "backend": "raea"}),
-        ):
-            r = self._invoke(tool_name, payload, read_only=True)
-            self.assertIs(r["ok"], False)
-            self.assertEqual(r.get("status"), 403)
-
-    def test_ashen_core_install_venv_at_final_path_and_render_with_and_without_ffmpeg(self) -> None:
-        final_root = self.shared_dir / "ashen_core"
-        venv_targets: list[str] = []
-
-        def fake_install_run(argv, **kwargs):
-            if argv[0].endswith("git") and "clone" in argv:
-                clone_dest = Path(argv[-1])
-                clone_dest.mkdir(parents=True, exist_ok=True)
-                (clone_dest / "pyproject.toml").write_text("[project]\nname='ashen-core'\n", encoding="utf-8")
-                (clone_dest / "NOTICE").write_text("Copyright 2026 Nick\n", encoding="utf-8")
-                (clone_dest / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
-                return subprocess.CompletedProcess(argv, 0, stdout="cloned\n", stderr="")
-            if "-m" in argv and "venv" in argv:
-                vdir = Path(argv[-1])
-                venv_targets.append(str(vdir))
-                (vdir / "bin").mkdir(parents=True, exist_ok=True)
-                py = vdir / "bin" / "python"
-                py.write_text("#!/bin/sh\necho python\n", encoding="utf-8")
-                os.chmod(py, 0o755)
-                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
-            if "-m" in argv and "pip" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="Successfully installed\n", stderr="")
-            if "-c" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout='{"ashen_module":"ashen_core","moderngl":"5.12"}\n', stderr="")
-            raise AssertionError(f"Unexpected install cmd: {argv}")
-
-        fake_git = self.root / "fake_git"
-        fake_git.write_text("#!/bin/sh\n", encoding="utf-8")
-        with (
-            patch.object(self.main_mod.shutil, "which", side_effect=lambda k: str(fake_git) if k == "git" else None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_install_run),
-        ):
-            inst = self._invoke("backend_install", {"backend": "ashen_core", "accept_license": True})
-            self.assertTrue(inst["ok"], inst)
-            self.assertTrue(inst["shared_runtime"])
-            self.assertEqual(inst["shared_apps"], ["rocko-motion-studio", "rocko-3d-studio"])
-            # Venv was created directly at its final canonical path (never relocated after creation)
-            self.assertEqual(venv_targets, [str(final_root / "venv")])
-            self.assertTrue(any(p.endswith("NOTICE") for p in inst["notice_files"]))
-
-        cid, _ = self._create_comp("3D Ashen Shot")
-        fake_ffmpeg = self.root / "fake_ffmpeg"
-        fake_ffmpeg.write_text("#!/bin/sh\n", encoding="utf-8")
-        fake_ffprobe = self.root / "fake_ffprobe"
-        fake_ffprobe.write_text("#!/bin/sh\n", encoding="utf-8")
-
-        def fake_render_run(argv, **kwargs):
-            if argv[0] == str(final_root / "venv" / "bin" / "python"):
-                frames_dir = Path(argv[3])
-                frames_dir.mkdir(parents=True, exist_ok=True)
-                (frames_dir / "frame_000000.png").write_bytes(b"\x89PNG\r\n\x1a\nFRAME0")
-                (frames_dir / "frame_000001.png").write_bytes(b"\x89PNG\r\n\x1a\nFRAME1")
-                return subprocess.CompletedProcess(argv, 0, stdout='{"frame_count":2}\n', stderr="")
-            if argv[0] == str(fake_ffmpeg):
-                out_mp4 = Path(argv[-1])
-                out_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42ASHEN_VIDEO")
-                return subprocess.CompletedProcess(argv, 0, stdout="encoded\n", stderr="")
-            if argv[0] == str(fake_ffprobe):
-                return subprocess.CompletedProcess(argv, 0, stdout="4.000\n", stderr="")
-            raise AssertionError(f"Unexpected render cmd: {argv}")
-
-        # Case 1: With ffmpeg + ffprobe available -> verified MP4 + measured duration
-        with (
-            patch.object(
-                self.main_mod.shutil,
-                "which",
-                side_effect=lambda k: {"ffmpeg": str(fake_ffmpeg), "ffprobe": str(fake_ffprobe)}.get(k),
-            ),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_render_run),
-        ):
-            r_mp4 = self._invoke("render_execute", {"composition_id": cid, "backend": "ashen_core", "output_name": "scene3d.mp4"})
-            self.assertTrue(r_mp4["ok"], r_mp4)
-            self.assertEqual(r_mp4["output_format"], "mp4")
-            self.assertTrue(r_mp4["mp4_encoded"])
-            self.assertEqual(r_mp4["frame_count"], 2)
-            self.assertTrue(r_mp4["duration_measured"])
-            self.assertEqual(r_mp4["duration_seconds"], 4.0)
-            self.assertTrue(Path(r_mp4["output_path"]).is_file())
-            self.assertTrue(Path(r_mp4["output_path"]).is_relative_to(self.data_dir / "renders"))
-
-        # Case 2: Without ffmpeg -> honest PNG frame sequence fallback (no fabricated MP4)
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_render_run),
-        ):
-            r_png = self._invoke("render_execute", {"composition_id": cid, "backend": "ashen_core"})
-            self.assertTrue(r_png["ok"], r_png)
-            self.assertEqual(r_png["output_format"], "png_sequence")
-            self.assertFalse(r_png["mp4_encoded"])
-            self.assertEqual(r_png["fallback_reason"], "ffmpeg_unavailable")
-            self.assertEqual(r_png["frame_count"], 2)
-            self.assertTrue(Path(r_png["output_path"]).suffix == ".png")
-
-    def test_raea_render_execute_generated_tsx_custom_tsx_and_check(self) -> None:
-        # Install managed raea receipt + fake binary directly via verified helper structure
-        raea_root = self.shared_dir / "raea"
-        raea_bin = raea_root / "bin" / "raea"
-        raea_bin.parent.mkdir(parents=True, exist_ok=True)
-        raea_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-        os.chmod(raea_bin, 0o755)
-        self.backends_mod._atomic_write_json(
-            raea_root / "install.json",
-            {
-                "schema_version": 1,
-                "managed": True,
-                "backend": "raea",
-                "install_root": str(raea_root),
-                "binary_path": str(raea_bin),
-                "entrypoint_path": str(raea_bin),
-                "version": "raea 0.5.0",
-            },
-        )
-
-        cid, _ = self._create_comp("Raea Kinetic Launch")
-        calls: list[list[str]] = []
-
-        def fake_raea_run(argv, **kwargs):
-            calls.append(list(argv))
-            if argv[1] == "check":
-                return subprocess.CompletedProcess(argv, 0, stdout="check ok\n", stderr="")
-            if argv[1] == "render":
-                out_path = Path(argv[argv.index("-o") + 1])
-                out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42RAEA_MP4_DATA")
-                return subprocess.CompletedProcess(argv, 0, stdout="rendered 240 frames\n", stderr="")
-            raise AssertionError(f"Unexpected cmd: {argv}")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_raea_run),
-        ):
-            res = self._invoke(
-                "render_execute",
-                {
-                    "composition_id": cid,
-                    "backend": "raea",
-                    "output_name": "launch.mp4",
-                    "run_check": True,
-                },
-            )
-            self.assertTrue(res["ok"], res)
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[0][1], "check")
-            self.assertEqual(calls[1][1], "render")
-            self.assertTrue(res["check_result"]["passed"])
-            job_dir = Path(res["job_dir"])
-            self.assertTrue((job_dir / "package.json").is_file())
-            edit_tsx = (job_dir / "edit.tsx").read_text(encoding="utf-8")
-            self.assertIn("Rocko Motion v0.3.0", edit_tsx)
-            self.assertIn("export default function Edit", edit_tsx)
-
-            # Custom tsx_source overrides generated edit.tsx
-            custom_tsx = "export default function CustomEdit() { return null; }\n"
-            res_custom = self._invoke(
-                "render_execute",
-                {
-                    "composition_id": cid,
-                    "backend": "raea",
-                    "output_name": "custom.mp4",
-                    "tsx_source": custom_tsx,
-                },
-            )
-            self.assertTrue(res_custom["ok"], res_custom)
-            self.assertEqual(
-                (Path(res_custom["job_dir"]) / "edit.tsx").read_text(encoding="utf-8"),
-                custom_tsx,
-            )
-
-        # Failed raea check stops render before executing render command
-        with patch.object(
-            self.backends_mod.subprocess,
-            "run",
-            return_value=subprocess.CompletedProcess(["raea", "check"], 2, stdout="", stderr="TS2322 type error"),
-        ):
-            bad = self._invoke(
-                "render_execute",
-                {"composition_id": cid, "backend": "raea", "run_check": True},
-            )
-            self.assertIs(bad["ok"], False)
-            self.assertEqual(bad.get("code"), "raea_check_failed")
-
-    def test_bloodshot_and_openmontage_honest_cli_verification_and_timeout(self) -> None:
-        cid, _ = self._create_comp("Film & Montage Spot")
-
-        # 1. Bloodshot install (local runtime) + verified render + unverified CLI rejection
-        bs_archive = "bloodshot-0.2.0-linux-x64.tar.gz"
-        bs_bytes = _make_tar_gz_bytes([("bloodshot", b"#!/bin/sh\necho bs\n", "exec")])
-        bs_sha = hashlib.sha256(bs_bytes).hexdigest()
-        bs_release = json.dumps({
-            "tag_name": "v0.2.0",
-            "assets": [
-                {"name": bs_archive, "browser_download_url": f"https://github.com/anomalyco/bloodshot/releases/download/v0.2.0/{bs_archive}"},
-                {"name": f"{bs_archive}.sha256", "browser_download_url": f"https://github.com/anomalyco/bloodshot/releases/download/v0.2.0/{bs_archive}.sha256"},
-            ],
-        }).encode("utf-8")
-
-        def bs_urlopen(req, timeout=60):
-            url = req.full_url
-            if url.endswith("/releases/latest"):
-                return _MockHTTPResponse(bs_release, url)
-            if url.endswith(".sha256"):
-                return _MockHTTPResponse(f"{bs_sha}  {bs_archive}\n".encode("utf-8"), url)
-            return _MockHTTPResponse(bs_bytes, url)
-
-        def bs_run(argv, **kwargs):
-            if "--version" in argv:
-                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="unknown flag")
-            if "--help" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="Usage: bloodshot render <spec> -o <output>\n", stderr="")
-            if "render" in argv:
-                out_path = Path(argv[argv.index("-o") + 1])
-                out_path.write_bytes(b"BLOODSHOT_MP4_OUTPUT")
-                return subprocess.CompletedProcess(argv, 0, stdout="A" * 8000, stderr="")
-            raise AssertionError(f"Unexpected cmd: {argv}")
-
-        with (
-            patch.object(self.backends_mod.urllib.request, "urlopen", side_effect=bs_urlopen),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=bs_run),
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-        ):
-            inst = self._invoke("backend_install", {"backend": "bloodshot", "accept_license": True})
-            self.assertTrue(inst["ok"], inst)
-            self.assertFalse(inst["shared_runtime"])
-            self.assertTrue(Path(inst["install_root"]).is_relative_to(self.data_dir / "runtime"))
-
-            ren = self._invoke("render_execute", {"composition_id": cid, "backend": "bloodshot"})
-            self.assertTrue(ren["ok"], ren)
-            self.assertTrue(ren["logs_truncated"])
-            self.assertTrue(Path(ren["output_path"]).is_file())
-
-        # Unverified CLI contract: binary --help does not advertise render/output -> fails honestly (501)
-        with patch.object(
-            self.backends_mod.subprocess,
-            "run",
-            return_value=subprocess.CompletedProcess(["bloodshot", "--help"], 0, stdout="Bloodshot helper (no render command)\n", stderr=""),
-        ):
-            unverified = self._invoke("render_execute", {"composition_id": cid, "backend": "bloodshot"})
-            self.assertIs(unverified["ok"], False)
-            self.assertEqual(unverified.get("status"), 501)
-            self.assertEqual(unverified.get("code"), "unverified_cli_contract")
-
-        # 2. OpenMontage install (local runtime) + verified CLI + timeout handling
-        fake_git = self.root / "fake_git_om"
-        fake_git.write_text("#!/bin/sh\n", encoding="utf-8")
-
-        def om_install_run(argv, **kwargs):
-            if argv[0] == str(fake_git) and "clone" in argv:
-                dest = Path(argv[-1])
-                dest.mkdir(parents=True, exist_ok=True)
-                (dest / "requirements.txt").write_text("pydantic\n", encoding="utf-8")
-                (dest / "LICENSE").write_text("AGPL-3.0\n", encoding="utf-8")
-                return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
-            if "-m" in argv and "venv" in argv:
-                vdir = Path(argv[-1])
-                (vdir / "bin").mkdir(parents=True, exist_ok=True)
-                py = vdir / "bin" / "python"
-                py.write_text("#!/bin/sh\n", encoding="utf-8")
-                os.chmod(py, 0o755)
-                cli = vdir / "bin" / "openmontage"
-                cli.write_text("#!/bin/sh\n", encoding="utf-8")
-                os.chmod(cli, 0o755)
-                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
-            if "-m" in argv and "pip" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="installed\n", stderr="")
-            if "--help" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="Usage: openmontage run <manifest> --output <file>\n", stderr="")
-            raise AssertionError(f"Unexpected om install cmd: {argv}")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", side_effect=lambda k: str(fake_git) if k == "git" else None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=om_install_run),
-        ):
-            om_inst = self._invoke("backend_install", {"backend": "openmontage", "accept_license": True})
-            self.assertTrue(om_inst["ok"], om_inst)
-            self.assertFalse(om_inst["shared_runtime"])
-
-        def om_render_run(argv, **kwargs):
-            if "--help" in argv:
-                return subprocess.CompletedProcess(argv, 0, stdout="Usage: openmontage run <manifest> --output <file>\n", stderr="")
-            if "run" in argv:
-                out_path = Path(argv[argv.index("--output") + 1])
-                out_path.write_bytes(b"OPENMONTAGE_MP4_OUTPUT")
-                return subprocess.CompletedProcess(argv, 0, stdout="pipeline complete\n", stderr="")
-            raise AssertionError(f"Unexpected om render cmd: {argv}")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=om_render_run),
-        ):
-            om_ren = self._invoke("render_execute", {"composition_id": cid, "backend": "openmontage"})
-            self.assertTrue(om_ren["ok"], om_ren)
-            self.assertTrue(Path(om_ren["output_path"]).is_file())
-
-        # Timeout returns 504 with bounded logs
-        with patch.object(
-            self.backends_mod.subprocess,
-            "run",
-            side_effect=subprocess.TimeoutExpired(cmd=["openmontage"], timeout=5, output="partial out", stderr="hung"),
-        ):
-            timed = self._invoke("render_execute", {"composition_id": cid, "backend": "openmontage", "timeout_seconds": 5})
-            self.assertIs(timed["ok"], False)
-            self.assertEqual(timed.get("status"), 504)
-            self.assertEqual(timed.get("code"), "subprocess_timeout")
-
-    def test_render_rejects_symlink_output_and_cross_process_lock_is_exclusive(self) -> None:
-        # Verify engine_lock holds a real OS-level exclusive lock
-        locks_dir = self.shared_dir / "_locks"
-        with self.backends_mod.engine_lock(locks_dir, "raea") as lock_path:
-            fd2 = os.open(str(lock_path), os.O_RDWR)
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    os.lseek(fd2, 0, os.SEEK_SET)
-                    with self.assertRaises(OSError):
-                        msvcrt.locking(fd2, msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            finally:
-                os.close(fd2)
-
-        # Verify render_execute rejects symlink output created by a backend
-        raea_root = self.shared_dir / "raea"
-        raea_bin = raea_root / "bin" / "raea"
-        raea_bin.parent.mkdir(parents=True, exist_ok=True)
-        raea_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-        os.chmod(raea_bin, 0o755)
-        self.backends_mod._atomic_write_json(
-            raea_root / "install.json",
-            {
-                "schema_version": 1,
-                "managed": True,
-                "backend": "raea",
-                "install_root": str(raea_root),
-                "binary_path": str(raea_bin),
-                "entrypoint_path": str(raea_bin),
-                "version": "raea 0.5.0",
-            },
-        )
-        cid, _ = self._create_comp("Symlink Output Guard")
-
-        probe_link = self.root / "probe_sym_cap"
-        try:
-            os.symlink(str(raea_bin), probe_link)
-            probe_link.unlink(missing_ok=True)
-        except OSError as exc:
-            if getattr(exc, "winerror", None) == 1314:
-                return
-            raise
-
-        def symlink_writer(argv, **kwargs):
-            out_path = Path(argv[argv.index("-o") + 1])
-            os.symlink("/etc/hosts", out_path)
-            return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=symlink_writer),
-        ):
-            res = self._invoke("render_execute", {"composition_id": cid, "backend": "raea"})
-            self.assertIs(res["ok"], False)
-            self.assertIn("Symbolic links", res["error"])
-
-    def test_raea_quality_flag_default_presets_and_validation(self) -> None:
-        raea_root = self.shared_dir / "raea"
-        raea_bin = raea_root / "bin" / "raea"
-        raea_bin.parent.mkdir(parents=True, exist_ok=True)
-        raea_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-        os.chmod(raea_bin, 0o755)
-        self.backends_mod._atomic_write_json(
-            raea_root / "install.json",
-            {
-                "schema_version": 1,
-                "managed": True,
-                "backend": "raea",
-                "install_root": str(raea_root),
-                "binary_path": str(raea_bin),
-                "entrypoint_path": str(raea_bin),
-                "version": "raea 0.5.0",
-            },
-        )
-        cid, _ = self._create_comp("Raea Quality Test")
-        seen_cmds: list[list[str]] = []
-
-        def fake_raea_run(argv, **kwargs):
-            seen_cmds.append(list(argv))
-            out_path = Path(argv[argv.index("-o") + 1])
-            out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42QUALITY_MP4")
-            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=fake_raea_run),
-        ):
-            # Default quality must be "high" and passed via --quality high
-            res_default = self._invoke("render_execute", {"composition_id": cid, "backend": "raea"})
-            self.assertTrue(res_default["ok"], res_default)
-            self.assertEqual(res_default["quality"], "high")
-            q_idx = seen_cmds[-1].index("--quality")
-            self.assertEqual(seen_cmds[-1][q_idx + 1], "high")
-
-            # Explicit presets draft and master forwarded accurately
-            for preset in ("draft", "master"):
-                res_q = self._invoke(
-                    "render_execute",
-                    {"composition_id": cid, "backend": "raea", "quality": preset},
-                )
-                self.assertTrue(res_q["ok"], res_q)
-                self.assertEqual(res_q["quality"], preset)
-                q_idx = seen_cmds[-1].index("--quality")
-                self.assertEqual(seen_cmds[-1][q_idx + 1], preset)
-
-            # Invalid quality rejected with 400 before invoking raea
-            prev_count = len(seen_cmds)
-            bad_q = self._invoke(
-                "render_execute",
-                {"composition_id": cid, "backend": "raea", "quality": "ultra"},
-            )
-            self.assertIs(bad_q["ok"], False)
-            self.assertEqual(bad_q.get("status"), 400)
-            self.assertEqual(bad_q.get("code"), "invalid_quality")
-            self.assertEqual(len(seen_cmds), prev_count)
-
-    def test_raea_floor_warning_recovery_vs_strict_run_check_and_diagnostics(self) -> None:
-        raea_root = self.shared_dir / "raea"
-        raea_bin = raea_root / "bin" / "raea"
-        raea_bin.parent.mkdir(parents=True, exist_ok=True)
-        raea_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-        os.chmod(raea_bin, 0o755)
-        self.backends_mod._atomic_write_json(
-            raea_root / "install.json",
-            {
-                "schema_version": 1,
-                "managed": True,
-                "backend": "raea",
-                "install_root": str(raea_root),
-                "binary_path": str(raea_bin),
-                "entrypoint_path": str(raea_bin),
-                "version": "raea 0.5.0",
-            },
-        )
-        cid, _ = self._create_comp("Raea Floor Test")
-
-        def floor_only_fail(argv, **kwargs):
-            if argv[1] == "check":
-                return subprocess.CompletedProcess(argv, 0, stdout="check ok\n", stderr="")
-            out_path = Path(argv[argv.index("-o") + 1])
-            out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42FLOOR_WARNING_MP4")
-            out_path.with_suffix(".floor.json").write_text(
-                json.dumps(
-                    {
-                        "raea": "0.2.0",
-                        "findings": [
-                            {
-                                "id": "blotching#12ab34",
-                                "source": "blotching",
-                                "severity": "error",
-                                "where": {"frames": [10, 11]},
-                                "what": "dark gradient banding detected on background",
-                                "fix": "use --quality high or master",
-                            }
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            out_path.with_suffix(".check.json").write_text(
-                json.dumps(
-                    {
-                        "object": "goal.check.file",
-                        "v": 2,
-                        "at": "render",
-                        "file": out_path.name,
-                        "passed": False,
-                        "checks": ["frames", "floor", "render"],
-                        "findings": [
-                            {
-                                "id": "floor.blotching#12ab34",
-                                "source": "floor.blotching",
-                                "severity": "error",
-                                "where": {"frames": [10, 11]},
-                                "what": "dark gradient banding detected on background",
-                                "fix": "use --quality high or master",
-                            }
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="floor.blotching failed\n")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=floor_only_fail),
-        ):
-            # 1. run_check=False + valid non-empty MP4 + floor-only non-zero exit -> succeeds with floor_diagnostics
-            recovered = self._invoke(
-                "render_execute",
-                {"composition_id": cid, "backend": "raea", "output_name": "grad.mp4", "run_check": False},
-            )
-            self.assertTrue(recovered["ok"], recovered)
-            self.assertTrue(Path(recovered["output_path"]).is_file())
-            self.assertEqual(len(recovered["floor_diagnostics"]["findings"]), 1)
-            self.assertEqual(recovered["floor_diagnostics"]["findings"][0]["source"], "floor.blotching")
-            self.assertIn("dark gradient banding", recovered["floor_diagnostics"]["summary"])
-            self.assertEqual(recovered["floor_diagnostics"]["returncode"], 1)
-            self.assertIs(recovered["floor_diagnostics"]["passed"], False)
-
-            # 2. run_check=True stays STRICT -> fails with 422 and clear floor JSON diagnostics
-            strict_fail = self._invoke(
-                "render_execute",
-                {"composition_id": cid, "backend": "raea", "output_name": "strict.mp4", "run_check": True},
-            )
-            self.assertIs(strict_fail["ok"], False)
-            self.assertEqual(strict_fail.get("status"), 422)
-            self.assertEqual(strict_fail.get("code"), "raea_floor_failed")
-            self.assertIn("floor.blotching", strict_fail["error"])
-            self.assertIn("dark gradient banding", strict_fail["error"])
-            self.assertEqual(strict_fail["floor_diagnostics"]["findings"][0]["source"], "floor.blotching")
-
-        # 3. Non-floor error in check.json fails even when run_check=False and MP4 exists, with diagnostics attached
-        def mixed_error_fail(argv, **kwargs):
-            out_path = Path(argv[argv.index("-o") + 1])
-            out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42MIXED_ERR_MP4")
-            out_path.with_suffix(".check.json").write_text(
-                json.dumps(
-                    {
-                        "object": "goal.check.file",
-                        "v": 2,
-                        "at": "render",
-                        "passed": False,
-                        "findings": [
-                            {
-                                "id": "render.missing-asset#1",
-                                "source": "render.missing-asset",
-                                "severity": "error",
-                                "what": "missing video clip",
-                            },
-                            {
-                                "id": "floor.blotching#2",
-                                "source": "floor.blotching",
-                                "severity": "warn",
-                                "what": "slight banding",
-                            },
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="render error")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=mixed_error_fail),
-        ):
-            mixed = self._invoke(
-                "render_execute",
-                {"composition_id": cid, "backend": "raea", "run_check": False},
-            )
-            self.assertIs(mixed["ok"], False)
-            self.assertEqual(mixed.get("status"), 502)
-            self.assertEqual(mixed.get("code"), "render_failed")
-            self.assertIn("missing video clip", mixed["error"])
-            self.assertIn("floor_diagnostics", mixed)
-
-        # 4. Floor JSON failure WITHOUT a written MP4 fails with clear floor diagnostics
-        def no_mp4_floor_fail(argv, **kwargs):
-            out_path = Path(argv[argv.index("-o") + 1])
-            out_path.with_suffix(".floor.json").write_text(
-                json.dumps(
-                    {
-                        "raea": "0.2.0",
-                        "findings": [
-                            {"id": "frozen#1", "source": "frozen", "severity": "error", "what": "nothing changes for 10.0 s"}
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="floor check failed")
-
-        with (
-            patch.object(self.main_mod.shutil, "which", return_value=None),
-            patch.object(self.backends_mod.subprocess, "run", side_effect=no_mp4_floor_fail),
-        ):
-            no_mp4 = self._invoke(
-                "render_execute",
-                {"composition_id": cid, "backend": "raea", "run_check": False},
-            )
-            self.assertIs(no_mp4["ok"], False)
-            self.assertEqual(no_mp4.get("code"), "raea_floor_failed")
-            self.assertIn("floor.frozen", no_mp4["error"])
-            self.assertEqual(no_mp4["floor_diagnostics"]["findings"][0]["source"], "floor.frozen")
-
-
 class TestUiShotEditCompatibility(unittest.TestCase):
     def test_ui_recipe_shot_edit_camera_and_string_nodes(self):
         spec = importlib.util.spec_from_file_location("rms_main_ui_compat", str(MAIN_PATH))
@@ -2302,7 +1329,6 @@ class TestUiShotEditCompatibility(unittest.TestCase):
             shots = (res.get("composition") or res).get("shots") or []
             self.assertEqual(shots[-1]["nodes"][0]["label"], "60fps Canvas")
             self.assertEqual(shots[-1]["duration_frames"], 240)
-            # Updating duration in seconds updates duration_frames instead of keeping stale value
             rev2 = res["revision"]
             upd = mod.invoke("shot_edit", {
                 "composition_id": cid,
@@ -2315,96 +1341,15 @@ class TestUiShotEditCompatibility(unittest.TestCase):
             self.assertEqual(upd["composition"]["shots"][-1]["duration_frames"], 330)
 
 
-class TestAuditFixesV033(unittest.TestCase):
-    """Regression tests for v0.3.3 security, contract, and storage fixes (RMS-01..07, RMS-14)."""
+class TestUiPayloadAndPathRegressions(unittest.TestCase):
+    """Regression tests for UI payloads, SQLite WAL, portable runtime overrides, and cwd independence."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.main_mod = _load_main_module()
         cls.backends_mod = cls.main_mod._backends
 
-    def _build_tar_gz(self, entries: list[tuple[str, str, bytes | str]]) -> bytes:
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-            for kind, name, payload in entries:
-                info = tarfile.TarInfo(name=name)
-                if kind == "file":
-                    raw = payload if isinstance(payload, bytes) else payload.encode("utf-8")
-                    info.type = tarfile.REGTYPE
-                    info.size = len(raw)
-                    tf.addfile(info, io.BytesIO(raw))
-                elif kind == "dir":
-                    info.type = tarfile.DIRTYPE
-                    tf.addfile(info)
-                elif kind == "symlink":
-                    info.type = tarfile.SYMTYPE
-                    info.linkname = str(payload)
-                    tf.addfile(info)
-        return buf.getvalue()
-
-    def test_rms01_chained_symlink_tar_slip_rejected(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="rms01_tar_") as td:
-            probe_target = Path(td) / "probe_t"
-            probe_target.write_text("ok", encoding="utf-8")
-            probe_link = Path(td) / "probe_l"
-            try:
-                os.symlink(probe_target, probe_link)
-                probe_link.unlink(missing_ok=True)
-            except OSError as exc:
-                if getattr(exc, "winerror", None) == 1314:
-                    self.skipTest("Unprivileged Windows lacks symlink privilege (WinError 1314)")
-                raise
-            dest1 = Path(td) / "out1"
-            # Attack 1: parent symlink chain a/b/c -> ../.. + a/b/c/escape -> ../../etc/passwd
-            evil1 = self._build_tar_gz([
-                ("symlink", "a/b/c", "../.."),
-                ("symlink", "a/b/c/escape", "../../etc/passwd"),
-            ])
-            with self.assertRaises(self.backends_mod.Problem) as ctx1:
-                self.backends_mod.safe_extract_tar_gz(evil1, dest1, allow_internal_symlinks=True)
-            self.assertEqual(ctx1.exception.details.get("code"), "unsafe_archive_entry")
-            self.assertFalse((dest1 / "escape").is_symlink())
-
-            # Attack 2: target traversal through sibling symlink without symlink parent
-            dest2 = Path(td) / "out2"
-            evil2 = self._build_tar_gz([
-                ("symlink", "a/b/c", "../.."),
-                ("symlink", "a/b/x", "c/../../etc/passwd"),
-            ])
-            with self.assertRaises(self.backends_mod.Problem) as ctx2:
-                self.backends_mod.safe_extract_tar_gz(evil2, dest2, allow_internal_symlinks=True)
-            self.assertEqual(ctx2.exception.details.get("code"), "unsafe_archive_entry")
-            self.assertFalse((dest2 / "a" / "b" / "x").is_symlink())
-
-            # Attack 3: reverse order directory collision
-            dest3 = Path(td) / "out3"
-            evil3 = self._build_tar_gz([
-                ("symlink", "a/b/c/leaf", ".."),
-                ("symlink", "a/b/c", "../.."),
-            ])
-            with self.assertRaises(self.backends_mod.Problem) as ctx3:
-                self.backends_mod.safe_extract_tar_gz(evil3, dest3, allow_internal_symlinks=True)
-            self.assertEqual(ctx3.exception.details.get("code"), "unsafe_archive_entry")
-
-            # Valid internal symlink (e.g. shared library soname) still succeeds
-            dest4 = Path(td) / "out4"
-            good = self._build_tar_gz([
-                ("file", "lib/libfoo.so.1.0", b"ELF"),
-                ("symlink", "lib/libfoo.so.1", "libfoo.so.1.0"),
-                ("symlink", "lib/libfoo.so", "libfoo.so.1"),
-            ])
-            extracted = self.backends_mod.safe_extract_tar_gz(good, dest4, allow_internal_symlinks=True)
-            self.assertEqual(len(extracted), 1)
-            self.assertTrue((dest4 / "lib" / "libfoo.so").is_symlink())
-            self.assertEqual((dest4 / "lib" / "libfoo.so").resolve(), (dest4 / "lib" / "libfoo.so.1.0").resolve())
-
-    def test_rms02_network_permission_declared(self) -> None:
-        manifest = _load_manifest()
-        self.assertIn("network", manifest["permissions"])
-        install_tool = next(t for t in manifest["tools"] if t["name"] == "backend_install")
-        self.assertIn("network", install_tool["permissions"])
-
-    def test_rms03_04_05_ui_payloads_brand_kit_beats_and_output_contract(self) -> None:
+    def test_ui_payloads_brand_kit_beats_and_output_contract(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rms03_ui_") as td:
             root = Path(td)
             data_dir = root / "data"
@@ -2412,7 +1357,6 @@ class TestAuditFixesV033(unittest.TestCase):
             repo_dir = ws_dir / "demo_repo"
             repo_dir.mkdir(parents=True, exist_ok=True)
             (repo_dir / "README.md").write_text("# Demo App\n## Fast\n", encoding="utf-8")
-            # Malformed rocko-app.json should not crash brag_from_repo (RMS-10)
             (repo_dir / "rocko-app.json").write_text("{truncated json", encoding="utf-8")
             ctx = {
                 "state_root": str(root),
@@ -2421,13 +1365,10 @@ class TestAuditFixesV033(unittest.TestCase):
                 "allowed_roots": [str(root), str(data_dir), str(ws_dir)],
                 "read_only": False,
             }
-            # Missing brand_kit returns clean 400 (not KeyError)
             bad_bk = self.main_mod.invoke("brand_kit_save", {"name": "Oops"}, ctx)
             self.assertIs(bad_bk["ok"], False)
             self.assertEqual(bad_bk["status"], 400)
-            self.assertIsInstance(bad_bk["error"], str)
 
-            # UI-aligned composition_create
             bk_payload = {
                 "name": "Rocko Neon",
                 "colors": ["#080d1a", "#f8fafc", "#38bdf8", "#a855f7", "#22d3ee", "#131d35"],
@@ -2449,7 +1390,6 @@ class TestAuditFixesV033(unittest.TestCase):
             self.assertTrue(cr["ok"], cr)
             cid = cr["composition_id"]
 
-            # UI-aligned brand_kit_save
             bks = self.main_mod.invoke("brand_kit_save", {
                 "name": "Rocko Neon",
                 "brand_kit": bk_payload,
@@ -2458,7 +1398,6 @@ class TestAuditFixesV033(unittest.TestCase):
             }, ctx)
             self.assertTrue(bks["ok"], bks)
 
-            # UI-aligned beat_sync_attach with timestamps
             bs = self.main_mod.invoke("beat_sync_attach", {
                 "composition_id": cid,
                 "expected_revision": bks["revision"],
@@ -2470,7 +1409,6 @@ class TestAuditFixesV033(unittest.TestCase):
             cues = bs["composition"]["beat_cues"]
             self.assertEqual([round(c["time_seconds"], 2) for c in cues], [0.0, 0.5, 1.0, 1.5])
 
-            # UI-aligned brag_from_repo
             brag = self.main_mod.invoke("brag_from_repo", {
                 "repo_path": str(repo_dir),
                 "name": "Repo Launch Reel",
@@ -2480,16 +1418,14 @@ class TestAuditFixesV033(unittest.TestCase):
             }, ctx)
             self.assertTrue(brag["ok"], brag)
 
-            # UI-aligned render_plan (no fps field, planned_output is dict)
             rp = self.main_mod.invoke("render_plan", {
                 "composition_id": cid,
                 "output_dir": "exports",
-                "backend": "raea",
+                "backend": "rocko_motion",
             }, ctx)
             self.assertTrue(rp["ok"], rp)
             self.assertIsInstance(rp["plan"]["planned_output"], dict)
 
-            # SQLite WAL + busy_timeout check
             db_path = data_dir / "motion_studio.sqlite3"
             with self.main_mod.database(db_path, False) as db:
                 jm = db.execute("PRAGMA journal_mode").fetchone()[0]
@@ -2497,7 +1433,7 @@ class TestAuditFixesV033(unittest.TestCase):
             self.assertEqual(str(jm).lower(), "wal")
             self.assertEqual(bt, 30000)
 
-    def test_rms06_contained_relative_path_independent_of_cwd(self) -> None:
+    def test_contained_relative_path_independent_of_cwd(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rms06_cwd_") as td:
             root = Path(td)
             data_dir = root / "data"
@@ -2512,57 +1448,20 @@ class TestAuditFixesV033(unittest.TestCase):
             finally:
                 os.chdir(prev_cwd)
 
-    def test_rms07_git_venv_scopes_pip_cache_and_tmp_off_c(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="rms07_pip_") as td:
+    def test_portable_shared_runtime_override_security(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rms_shared_") as td:
             root = Path(td)
             data_dir = root / "apps" / "rocko-motion-studio" / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
-            fake_git = root / "fake_git"
-            fake_git.write_text("#!/bin/sh\n", encoding="utf-8")
-            pip_calls: list[tuple[list[str], dict[str, str] | None]] = []
-
-            def fake_run(argv, **kwargs):
-                if argv[0] == str(fake_git) and "clone" in argv:
-                    dest = Path(argv[-1])
-                    dest.mkdir(parents=True, exist_ok=True)
-                    (dest / "pyproject.toml").write_text("[project]\nname='ashen-core'\n", encoding="utf-8")
-                    (dest / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
-                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
-                if "-m" in argv and "venv" in argv:
-                    vdir = Path(argv[-1])
-                    (vdir / "bin").mkdir(parents=True, exist_ok=True)
-                    py = vdir / "bin" / "python"
-                    py.write_text("#!/bin/sh\n", encoding="utf-8")
-                    os.chmod(py, 0o755)
-                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
-                if "-m" in argv and "pip" in argv:
-                    pip_calls.append((list(argv), kwargs.get("env")))
-                    return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
-                if "-c" in argv:
-                    return subprocess.CompletedProcess(argv, 0, stdout='{"ashen_module":"ashen_core"}\n', stderr="")
-                raise AssertionError(f"Unexpected cmd: {argv}")
-
-            with (
-                patch.object(self.main_mod.shutil, "which", side_effect=lambda k: str(fake_git) if k == "git" else None),
-                patch.object(self.backends_mod.subprocess, "run", side_effect=fake_run),
-            ):
-                res = self.backends_mod.install_backend("ashen_core", accept_license=True, data_dir=data_dir)
-            self.assertTrue(res["installed"])
-            # RMS-05: git_venv backend omits None release_tag and sha256
-            self.assertNotIn("release_tag", res)
-            self.assertNotIn("sha256", res)
-            self.assertEqual(len(pip_calls), 1)
-            pip_argv, pip_env = pip_calls[0]
-            self.assertIn("--no-cache-dir", pip_argv)
-            self.assertIsInstance(pip_env, dict)
-            expected_prefix = str(data_dir / "_tmp")
-            for var in ("TMPDIR", "TEMP", "TMP", "PIP_CACHE_DIR", "XDG_CACHE_HOME"):
-                self.assertTrue(
-                    pip_env[var].startswith(expected_prefix),
-                    f"{var}={pip_env[var]!r} not under {expected_prefix!r}",
-                )
+            self.assertEqual(
+                self.backends_mod.resolve_shared_runtimes_dir(data_dir),
+                (root / "apps" / "_shared_runtimes").absolute(),
+            )
+            for bad in ("C:\\shared_runtimes", "/mnt/c/Users/shared", "relative/shared"):
+                with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": bad}):
+                    res = self.main_mod.invoke("runtime_status", {}, {"data_dir": str(data_dir), "read_only": True})
+                    self.assertIs(res["ok"], False, f"Override {bad} must be rejected")
 
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
-

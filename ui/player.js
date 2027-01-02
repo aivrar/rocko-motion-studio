@@ -195,6 +195,23 @@ export const SHOT_RECIPES = [
       camera: { zoom_from: 1.0, zoom_to: 1.0, pan_x: 0, pan_y: 0 },
     },
   },
+  {
+    recipe: '3d_cinematic',
+    label: '3D Cinematic Shot (Rocko 3D)',
+    shortTag: '3D PBR',
+    color: '#0891b2',
+    defaults: {
+      title: '3D Studio Turntable',
+      duration: 4.0,
+      kicker: 'ROCKO 3D NATIVE MIT',
+      headline: 'Offscreen 3D Shaded Turntable',
+      subtitle: 'Deterministic 3D turntable & PBR lighting preview rendered offline.',
+      nodes: ['Turntable Rig', '3-Point Lighting', 'Zero External Deps'],
+      easing: 'easeInOutCubic',
+      graph_mode: 'sine_wave',
+      camera: { zoom_from: 0.96, zoom_to: 1.06, pan_x: 0, pan_y: 0 },
+    },
+  },
 ];
 
 export function clamp(value, min, max) {
@@ -1097,6 +1114,72 @@ function drawLowerThird(ctx, w, h, shot, brand, eased, progress, beatPulse) {
   ctx.restore();
 }
 
+function draw3DCinematic(ctx, w, h, shot, brand, eased, progress, beatPulse) {
+  const c = brand.colors;
+  const minDim = Math.min(w, h);
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const angle = progress * Math.PI * 2;
+  const radius = minDim * (0.2 + beatPulse * 0.015);
+
+  // Perspective turntable rings
+  ctx.save();
+  ctx.strokeStyle = `${c.primary}55`;
+  ctx.lineWidth = 2;
+  for (let r = 1; r <= 3; r += 1) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + radius * 0.82, radius * (0.55 + r * 0.38), radius * (0.14 + r * 0.08), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Shaded rotating octahedral facets
+  const topPt = { x: cx, y: cy - radius * 1.05 };
+  const botPt = { x: cx, y: cy + radius * 0.82 };
+  const ringPts = [];
+  for (let i = 0; i < 4; i += 1) {
+    const a = angle + (i * Math.PI) / 2;
+    ringPts.push({
+      x: cx + Math.cos(a) * radius * 0.95,
+      y: cy - radius * 0.08 + Math.sin(a) * radius * 0.28,
+      z: Math.sin(a),
+    });
+  }
+  const facets = [];
+  for (let i = 0; i < 4; i += 1) {
+    const p1 = ringPts[i];
+    const p2 = ringPts[(i + 1) % 4];
+    const depth = (p1.z + p2.z) * 0.5;
+    facets.push({ p1, p2, depth, top: true, idx: i });
+    facets.push({ p1, p2, depth: depth - 0.01, top: false, idx: i });
+  }
+  facets.sort((a, b) => a.depth - b.depth);
+  for (const f of facets) {
+    ctx.beginPath();
+    ctx.moveTo(f.top ? topPt.x : botPt.x, f.top ? topPt.y : botPt.y);
+    ctx.lineTo(f.p1.x, f.p1.y);
+    ctx.lineTo(f.p2.x, f.p2.y);
+    ctx.closePath();
+    ctx.fillStyle = f.idx % 2 === 0 ? c.primary : c.secondary;
+    ctx.globalAlpha = f.top ? 0.82 : 0.58;
+    ctx.fill();
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Studio caption header
+  ctx.save();
+  ctx.fillStyle = c.accent;
+  ctx.font = `700 ${Math.round(minDim * 0.024)}px ${brand.fonts.mono}`;
+  ctx.textAlign = 'center';
+  ctx.fillText((shot.kicker || 'ROCKO 3D').toUpperCase(), cx, h * 0.11);
+  ctx.fillStyle = c.text;
+  ctx.font = `800 ${Math.round(minDim * 0.05)}px ${brand.fonts.heading}`;
+  ctx.fillText(shot.headline || shot.title, cx, h * 0.87 + lerp(16, 0, eased));
+  ctx.restore();
+}
+
 function drawSafeMargins(ctx, w, h, brand) {
   const pct = clamp(Number(brand.safe_margin_pct ?? 6), 2, 15) / 100;
   const actionX = w * (pct * 0.6);
@@ -1178,6 +1261,8 @@ export function renderCompositionFrame(ctx, width, height, composition, timeSec,
       drawMathGraph(ctx, width, height, shot, brand, eased, progress, beatPulse);
     } else if (shot.recipe === 'lower_third') {
       drawLowerThird(ctx, width, height, shot, brand, eased, progress, beatPulse);
+    } else if (shot.recipe === '3d_cinematic' || String(shot.recipe || '').toLowerCase().includes('3d')) {
+      draw3DCinematic(ctx, width, height, shot, brand, eased, progress, beatPulse);
     } else {
       drawProductLaunch(ctx, width, height, shot, brand, eased, progress, beatPulse);
     }

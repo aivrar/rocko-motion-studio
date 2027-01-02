@@ -2,50 +2,50 @@
 
 ![Rocko Motion Studio Hero Banner](docs/assets/hero.png)
 
-> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.3.7`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 22 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
+> [**App Wiki**](https://github.com/aivrar/rocko-motion-studio/wiki) · [**Releases (`v0.4.0`)**](https://github.com/aivrar/rocko-motion-studio/releases) · [**Agent Rocko Hub**](https://github.com/aivrar/AgentRocko) · [**All 22 Rocko Apps**](https://agentrocko.com/projects/#rocko-apps)
 
 [![CI](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/aivrar/rocko-motion-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.3.7, MIT)
+**Code-First Motion Graphics, Explainers & Launch Video Studio** (`rocko-motion-studio` v0.4.0, MIT)
 
-Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics inside Agent Rocko's sandboxed Canvas. Humans and agents collaborate on the same composition — authoring kinetic typography, product launch reels, isometric system diagrams, math/graph explainers, lower-thirds, and beat-synced cuts — with live 60fps HTML5 Canvas playback, zero-CDN standalone HTML motion exports, deterministic render plans, and verified Video & Motion Editor (VME) timeline handoffs.
+Rocko Motion Studio is an official MIT Rocko App for co-driven motion graphics inside Agent Rocko's sandboxed Canvas. Humans and agents collaborate on the same composition — authoring kinetic typography, product launch reels, isometric system diagrams, math/graph explainers, lower-thirds, 3D cinematic turntables, and beat-synced cuts — with live 60fps HTML5 Canvas playback, zero-CDN standalone HTML motion exports, four built-in native MIT render engines, deterministic render plans, and verified Video & Motion Editor (VME) timeline handoffs.
 
 ## Key Features
 
-- **Live 60fps Canvas Preview Stage**: Real-time HTML5 Canvas player with scrubbable timeline, aspect-ratio switcher (`16:9` 1080p YouTube, `9:16` Shorts/Reels, `1:1` Square), safe margins, and play/pause/step controls.
-- **Shot Recipes & Keyframes**: Built-in recipes for `Product Launch / Brag`, `Kinetic Typography`, `Feature Spotlight`, `Isometric System Diagram`, `Math/Graph Explainer`, `Lower-Third / Bumper`, and `3D Cinematic Shot (Ashen Core)`, with camera zooms and easing curves.
+- **Live 60fps Canvas Preview Stage**: Real-time HTML5 Canvas player with scrubbable timeline, aspect-ratio switcher (`16:9` 1080p YouTube, `9:16` Shorts/Reels, `1:1` Square), safe margins, alpha checkerboard preview, and play/pause/step controls.
+- **Shot Recipes & Keyframes**: Built-in recipes for `Product Launch / Brag`, `Kinetic Typography`, `Feature Spotlight`, `Isometric System Diagram`, `Math/Graph Explainer`, `Lower-Third / Bumper`, and `3D Cinematic Shot (Rocko 3D)`, with camera zooms and easing curves.
+- **Four Built-In Native MIT Render Engines (`render_execute`)**: Ready immediately with zero external downloads and zero pip dependencies: `rocko_motion`, `rocko_3d`, `rocko_montage`, and `rocko_capture`, supporting `draft`, `high`, and `master` presets, PNG sequences, storyboard contact sheets, and system `ffmpeg` MP4/WebM/GIF encoding.
 - **Reusable Brand Kits**: Save and apply palettes, typography, logo paths, and intro/outro styles across compositions.
 - **Repo-to-Launch-Video (`brag_from_repo`)**: Read-only scan of an allowed local repository (`README.md`, `rocko-app.json`, screenshots) to auto-generate a structured 30–60s launch-video shot plan.
 - **Beat-Sync Alignment (`beat_sync_attach`)**: Attach BPM and beat-grid timestamps from `Rocko DAW` or VME audio analysis so scene cuts lock cleanly to beats without jitter.
 - **Pacing & Narration Sync Audit (`pacing_audit`)**: Compute per-shot WPM speaking rate from shot copy or SRT cues, flag rushed narration (`>185 WPM`), long static holds (`>7.0s` without visual change), transition duration overflows (`transition >= shot duration`), and audio/beat-to-visual sync drift, returning a concrete pacing score and suggested shot timing adjustments.
 - **Self-Contained HTML Motion Export (`export_html_motion`)**: Compiles a single-file, zero-CDN interactive HTML deliverable ready for browser playback or headless frame capture.
-- **Render Plans & VME Handoff (`render_plan`, `vme_handoff`)**: Generates deterministic FFmpeg / HyperFrames / ManimGX render plans off `C:` and verified VME-compatible timeline clip & overlay manifests for compositing with voiceover and music.
-- **1-Click Optional External Renderers & Live Execution (`backend_install`, `backend_remove`, `render_execute`, `runtime_status`)**: Opt-in per-backend installation with explicit license acceptance, SHA-256 verification, and shared zero-duplication runtimes under `<apps_root>/_shared_runtimes/` (`raea` shared with Game Studio; `ashen_core` shared with 3D Studio) plus app-local `openmontage` and `bloodshot`.
+- **Render Plans & VME Handoff (`render_plan`, `vme_handoff`)**: Generates deterministic native MIT or FFmpeg / HyperFrames / ManimGX render plans off `C:` and verified VME-compatible timeline clip & overlay manifests for compositing with voiceover and music.
 
-## Optional External Renderers (1-Click Opt-In Install & Live Execution)
+## Built-In Native MIT Render Engines (Zero Install)
 
-| Backend | Upstream | License | Install Location | Live Capabilities |
-| --- | --- | --- | --- | --- |
-| `raea` | [`shinyobjectz/raea`](https://github.com/shinyobjectz/raea) | FSL-1.1-ALv2 | Shared (`_shared_runtimes/raea`) | 1-click SHA-256 verified binary + SDK install, shared with Rocko Game Studio; live React/TSX + Rust/Bevy GPU MP4 rendering & `raea check` floor validation. |
-| `ashen_core` | [`nkieswetter/ashen-engine`](https://github.com/nkieswetter/ashen-engine) | Apache-2.0 (Copyright 2026 Nick; sample art CC-BY-4.0) | Shared (`_shared_runtimes/ashen_core`) | 1-click isolated Python venv + ModernGL offscreen 3D renderer, shared with Rocko 3D Studio; preserves upstream `LICENSE`/`NOTICE`; live 1080p MP4 rendering. |
-| `openmontage` | [`OpenMontageInc/OpenMontage`](https://github.com/OpenMontageInc/OpenMontage) | AGPL-3.0 | App-local (`data/runtime/openmontage`) | 1-click isolated Python venv install (`lib.pipeline_loader` verified); never bundled in Rocko Motion Studio. |
-| `bloodshot` | [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) | MIT | App-local (`data/runtime/bloodshot`) | 1-click SHA-256 verified release install with automatic private LGPL FFmpeg 8.1 shared libraries (`data/runtime/bloodshot/lib/`, leaving system FFmpeg 6 untouched); live deterministic path-traced & 2D MP4 rendering (`bloodshot demo` + `bloodshot qa`/`probe`/`project` tools). |
+| Engine | License | Capabilities |
+| --- | --- | --- |
+| `rocko_motion` | MIT (Built-In) | Native motion graphics & kinetic typography renderer: animated gradients, eased keyframes, cards, lower-thirds, typography, progress bars, `draft`/`high`/`master` presets, PNG sequence + FFmpeg MP4/WebM/GIF encoding. |
+| `rocko_3d` | MIT (Built-In) | Native offscreen 3D shaded & turntable renderer: attempts headless ModernGL (`egl` / standalone) when installed and falls back cleanly to a deterministic Z-buffered 3D software rasterizer + FFmpeg MP4/WebM/GIF encode. |
+| `rocko_montage` | MIT (Built-In) | Native FFmpeg timeline NLE compositor: multi-scene assembly, crossfades (`xfade`), lower-third/text overlays, color-grade filtergraph, and audio normalization metadata (with honest PNG sequence fallback when `ffmpeg` is absent). |
+| `rocko_capture` | MIT (Built-In) | Native storyboard contact-sheet (`storyboard.png`), keyframe PNG sequence, and animated preview capture renderer. |
 
-All external renderers are **100% opt-in** (zero code bundled in this repo), require literal `accept_license: true`, install strictly off `C:`, and can be cleanly removed via `backend_remove`. Use `render_execute` to render real MP4 video files directly into `data/renders/<job_id>/`.
+All four engines are 100% self-contained MIT code requiring zero network permissions and zero third-party repository clones. Legacy backend names passed by older scripts are automatically routed to their native MIT equivalents with a `migrated_from` notice, while `backend_remove` can safely clean up any leftover pre-v0.4.0 managed runtime directories on disk.
 
 ## Architecture & Host Contract
 
 Rocko Motion Studio follows the Agent Rocko Tier 2 isolated app contract:
 
-- **Manifest (`rocko-app.json`)**: `tier: 2`, `isolate_from_shared: true`, `uses_rocko_components: []`, `requirements: []`, `allow_source_builds: false`, strict `additionalProperties: false` on all tool input schemas, and zero unsupported JSON Schema keywords.
-- **Backend (`src/main.py`)**: Pure Python 3.14.7 standard library exposing `invoke(tool, arguments, context=None)`.
-  - Isolated SQLite database at `data/motion_studio.sqlite3` (never touches `data/app.sqlite3`), with every connection closed cleanly (`0` `ResourceWarning`s).
-  - Strict `read_only=True` enforcement rejecting all write tools cleanly.
-  - Every tool response fits under the `36,000`-byte UTF-8 response budget.
-  - Strict path containment allowing only roots under `/var/lib/agent-rocko` (excluding secrets/credentials) or `/mnt/e/`, rejecting `C:`, `..` traversal, symlink escapes, and `.git` writes.
-  - Flat invoke result objects with `ok`, `revision`, and `composition` on success, and structured `error` with numeric `status` (e.g., `409` on revision conflict, `403` on read-only rejection) on failure.
-- **Canvas UI (`ui/`)**: Sandboxed iframe client (`index.html`, `styles.css`, `bridge.js`, `player.js`, `app.js`) using `rocko-app-bridge` v1 (`arguments` payload), zero `innerHTML`, zero `eval`/`new Function`, zero `fetch`, zero external CDNs, and `.filter(Boolean)` before `replaceChildren(...)`.
+- **Manifest (`rocko-app.json`)**: `tier: 2`, `isolate_from_shared: true`, `uses_rocko_components: []`, `requirements: []`, `allow_source_builds: false`, zero `network` permissions, strict `additionalProperties: false` on all tool input schemas, `<= 64 KiB` manifest cap, and zero unsupported JSON Schema keywords.
+- **Backend (`src/main.py`, `src/backends.py`, `src/native_renderers.py`)**: Pure Python 3.13/3.14 standard library exposing `invoke(tool, arguments, context=None)`.
+  - Isolated SQLite database at `data/motion_studio.sqlite3` (never touches `data/app.sqlite3`), with every connection closed cleanly (`0` `ResourceWarning`s) and host `app_state.state_revision` updates on every mutating or render tool for live Canvas auto-sync.
+  - Strict `read_only=True` enforcement rejecting all write/render tools cleanly.
+  - Streamed SHA-256 hashing with `POSIX_FADV_DONTNEED` page-cache eviction on large media files (`>= 4 MiB`), Windows-safe process liveness checks (`OpenProcess`/`GetExitCodeProcess`, never `os.kill(pid, 0)` on Windows), and automatic stale render lock cleanup.
+  - Every tool response fits under the `35,000`-byte UTF-8 response budget.
+  - Strict path containment rejecting `C:`, `/mnt/c`, `..` traversal, symlink escapes, and `.git` writes.
+- **Canvas UI (`ui/`)**: Sandboxed iframe client (`index.html`, `styles.css`, `bridge.js`, `player.js`, `app.js`) using `rocko-app-bridge` v1 (`arguments` payload), strict CSP (zero inline scripts/styles/handlers), live `onState` auto-sync, zero `innerHTML`, zero `eval`/`new Function`, zero `fetch`, zero external CDNs, and `.filter(Boolean)` before `replaceChildren(...)`.
 
 ## Tools Reference (16 Tools)
 
@@ -60,13 +60,13 @@ Rocko Motion Studio follows the Agent Rocko Tier 2 isolated app contract:
 | `beat_sync_attach` | Write | Attach BPM and beat-grid timestamps from `Rocko DAW` or VME audio analysis to align scene cuts. |
 | `pacing_audit` | Read-only | Audit shots + narration/caption text or SRT cues for WPM speaking rate, rushed narration (`>185 WPM`), long static holds (`>7.0s`), transition overflows, and audio-to-visual sync drift with score & timing suggestions. |
 | `export_html_motion` | Write | Export a self-contained, zero-CDN single-file interactive HTML motion deliverable into an allowed `output_dir`. |
-| `render_plan` | Write | Generate a deterministic FFmpeg / HyperFrames / ManimGX / external renderer job plan and VME import manifest off `C:`. |
+| `render_plan` | Write | Generate a deterministic native MIT or FFmpeg / HyperFrames / ManimGX render plan and VME import manifest off `C:`. |
 | `vme_handoff` | Write | Produce a verified VME-compatible timeline clip and overlay manifest for audio/video compositing. |
-| `preflight` | Read-only | Validate composition bounds, asset paths, frame timing, and optional external renderer availability. |
-| `runtime_status` | Read-only | Report app version, SQLite DB health, shared & app-local external renderer readiness, and storage root off `C:`. |
-| `backend_install` | Write | Opt-in 1-click installer for `raea`, `ashen_core`, `openmontage`, or `bloodshot` (`accept_license: true` required). |
-| `backend_remove` | Write | Safely remove a managed optional external renderer runtime without touching system `PATH`. |
-| `render_execute` | Write | Run an installed external renderer (`raea`, `ashen_core`, `openmontage`, `bloodshot`) live to produce MP4/frame outputs inside `data/renders/`. |
+| `preflight` | Read-only | Validate composition bounds, asset paths, frame timing, and renderer readiness. |
+| `runtime_status` | Read-only | Report app version, SQLite DB health, built-in native MIT render engine status, and storage root off `C:`. |
+| `backend_install` | Write | Confirm readiness of built-in native MIT renderers (`rocko_motion`, `rocko_3d`, `rocko_montage`, `rocko_capture`); refuses legacy external downloads. |
+| `backend_remove` | Write | Safely clean up any leftover pre-v0.4.0 managed directories on disk without touching built-in MIT engines or system `PATH`. |
+| `render_execute` | Write | Run a native MIT renderer (`rocko_motion`, `rocko_3d`, `rocko_montage`, `rocko_capture`) live to produce MP4/WebM/GIF/PNG/storyboard outputs inside `data/renders/`. |
 
 ## Typical Workflows
 
@@ -75,23 +75,24 @@ Rocko Motion Studio follows the Agent Rocko Tier 2 isolated app contract:
 2. Call `brag_from_repo` on an allowed local project folder to draft a 30–60s launch reel.
 3. Refine shots and kinetic typography with `shot_edit` (passing `expected_revision`).
 4. Optionally call `beat_sync_attach` with BPM/beat markers from `Rocko DAW` or VME.
-5. Run `preflight`, then `export_html_motion` to an allowed `output_dir` and `vme_handoff` for final compositing.
+5. Run `pacing_audit` and `preflight`, then render directly via `render_execute` (`rocko_motion`, `rocko_3d`, `rocko_montage`, or `rocko_capture`) or export via `export_html_motion` + `vme_handoff`.
 
 ### 2. Custom Branded Explainer
 1. Save your visual identity via `brand_kit_save`.
-2. Create a `16:9` or `9:16` composition at `60` FPS with `composition_create`.
-3. Build shots with `shot_edit`, verify with `preflight`, and generate a deterministic `render_plan`.
+2. Create a `16:9`, `9:16`, or `1:1` composition at `60` FPS with `composition_create`.
+3. Build shots with `shot_edit`, verify with `preflight`, and render with `render_execute` or generate a deterministic `render_plan`.
 
 ## Agent Co-Driving Guide
 
-See [`docs/SKILL.md`](docs/SKILL.md) for the complete operational playbook for Agent Rocko orchestrators and specialist workers.
+See [`docs/SKILL.md`](docs/SKILL.md) for the complete operational playbook for Agent Rocko orchestrators and specialist workers, and [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 ## Running Tests
 
-Run the pure-stdlib `unittest` suite from the repository root:
+Run both the pure-stdlib Python `unittest` suite and the Node UI contract suite from the repository root:
 
 ```bash
-python -m unittest discover -s rocko-motion-studio/tests -v
+python -W error::ResourceWarning -m unittest discover -s tests -v
+node --test tests/ui.test.mjs
 ```
 
 ---
